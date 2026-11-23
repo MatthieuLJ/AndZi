@@ -4,3 +4,6 @@
 [submodule "assets/hsk30"]
 	path = assets/hsk30
 	url = https://github.com/ivankra/hsk30.git
+[submodule "assets/chinese-characters-decomposition"]
+	path = assets/chinese-characters-decomposition
+	url = https://github.com/leonsilicon/chinese-characters-decomposition.git
