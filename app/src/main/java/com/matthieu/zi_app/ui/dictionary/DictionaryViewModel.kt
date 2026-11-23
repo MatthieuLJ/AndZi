@@ -472,6 +472,10 @@ class DictionaryViewModel(
 
             val constituents = if (charCount > 1) hanzi.toCodePointStrings() else emptyList()
 
+            val decomposition = if (charCount == 1) {
+                dictionaryRepository.getCharacterDecomposition(hanzi)
+            } else null
+
             val leitnerState = studyRepository.getLeitnerState(hanzi)
             val localVocabs = localVocabularyRepository.getVocabularyForChinese(hanzi)
             val localMatching = localVocabs.find { it.pinyin == vocabulary.pinyin } ?: localVocabs.firstOrNull()
@@ -496,6 +500,7 @@ class DictionaryViewModel(
                     selectedCharReadings = polyReadings,
                     containingCompounds = containingCompounds,
                     constituentCharacters = constituents,
+                    selectedCharacterDecomposition = decomposition,
                     isInStudyQueue = isStudying,
                     currentBox = if (isStudying) (leitnerState?.box ?: 0) else null,
                     selectedTranslations = selectedTranslations
@@ -518,6 +523,11 @@ class DictionaryViewModel(
         executeSearch(char, skipDebounce = true)
     }
 
+    fun selectComponent(component: com.matthieu.zi_app.CharacterComponent) {
+        val target = component.baseRadical ?: component.glyph
+        selectCharacterFromConstituent(target)
+    }
+
     fun clearSelection() {
         _uiState.update {
             it.copy(
@@ -525,6 +535,7 @@ class DictionaryViewModel(
                 selectedCharReadings = emptyList(),
                 containingCompounds = emptyList(),
                 constituentCharacters = emptyList(),
+                selectedCharacterDecomposition = null,
                 selectedTranslations = emptySet()
             )
         }

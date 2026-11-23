@@ -1,5 +1,6 @@
 package com.matthieu.zi_app.ui.dictionary
 
+import com.matthieu.zi_app.CharacterDecomposition
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.ui.hsk.HskLevelProgress
 
@@ -30,6 +31,7 @@ data class DictionaryUiState(
     val selectedCharReadings: List<Vocabulary> = emptyList(),
     val containingCompounds: List<Vocabulary> = emptyList(),
     val constituentCharacters: List<String> = emptyList(),
+    val selectedCharacterDecomposition: CharacterDecomposition? = null,
     val isInStudyQueue: Boolean = false,
     val currentBox: Int? = null,
     val selectedTranslations: Set<String> = emptySet(),

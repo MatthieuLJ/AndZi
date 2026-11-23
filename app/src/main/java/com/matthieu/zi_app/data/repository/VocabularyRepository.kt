@@ -1,10 +1,14 @@
 package com.matthieu.zi_app.data.repository
 
+import com.matthieu.zi_app.CharacterComponent
+import com.matthieu.zi_app.CharacterDecomposition
 import com.matthieu.zi_app.ParsedElementType
 import com.matthieu.zi_app.PinyinParser
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.data.local.dao.VocabularyDao
 import com.matthieu.zi_app.data.local.entity.CharPinyinEntity
+import com.matthieu.zi_app.data.local.entity.CharSimilarityEntity
+import com.matthieu.zi_app.data.local.entity.CharacterDecompositionEntity
 import com.matthieu.zi_app.data.local.entity.CharacterStrokeEntity
 import com.matthieu.zi_app.data.local.entity.ChineseWordEntity
 import com.matthieu.zi_app.data.local.entity.EnglishTranslationEntity
@@ -400,6 +404,43 @@ class VocabularyRepository(
             e.printStackTrace()
             null
         }
+    }
+
+    suspend fun getCharacterDecomposition(hanzi: String): CharacterDecomposition? = withContext(Dispatchers.IO) {
+        val entity = vocabularyDao.getCharacterDecomposition(hanzi) ?: return@withContext null
+        try {
+            val compArray = JSONArray(entity.components)
+            val compList = ArrayList<CharacterComponent>(compArray.length())
+            for (i in 0 until compArray.length()) {
+                val obj = compArray.getJSONObject(i)
+                compList.add(
+                    CharacterComponent(
+                        glyph = obj.optString("glyph", ""),
+                        role = obj.optString("role", "component"),
+                        pinyin = obj.optString("pinyin").takeIf { it.isNotBlank() },
+                        meaning = obj.optString("meaning").takeIf { it.isNotBlank() },
+                        hint = obj.optString("hint").takeIf { it.isNotBlank() },
+                        baseRadical = obj.optString("base_radical").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+            CharacterDecomposition(
+                hanzi = entity.hanzi,
+                type = entity.type,
+                hint = entity.hint,
+                semantic = entity.semantic,
+                phonetic = entity.phonetic,
+                decomposition = entity.decomposition,
+                components = compList
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    suspend fun insertCharacterDecompositions(entities: List<CharacterDecompositionEntity>) = withContext(Dispatchers.IO) {
+        vocabularyDao.insertCharacterDecompositions(entities)
     }
 
     private fun toVocabulary(details: WordWithDetails): Vocabulary {
