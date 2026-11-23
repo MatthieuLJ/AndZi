@@ -525,7 +525,9 @@ fun WordDetailSheetContent(
     onSelectConstituent: (String) -> Unit,
     onSelectCompound: (Vocabulary) -> Unit,
     modifier: Modifier = Modifier,
-    onAddCustomTranslation: (String) -> Unit = {}
+    onAddCustomTranslation: (String) -> Unit = {},
+    decomposition: com.matthieu.zi_app.CharacterDecomposition? = null,
+    onSelectComponent: ((com.matthieu.zi_app.CharacterComponent) -> Unit)? = null
 ) {
     val annotatedPinyin = buildPinyinToneAnnotatedString(word.pinyin, AndZiThemeCustom.toneColors)
     var customTranslationInput by androidx.compose.runtime.remember(word.chinese, word.pinyin) { androidx.compose.runtime.mutableStateOf("") }
@@ -712,6 +714,16 @@ fun WordDetailSheetContent(
             ) {
                 Text(text = "Add")
             }
+        }
+
+        if (decomposition != null && decomposition.components.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(16.dp))
+            com.matthieu.zi_app.ui.detail.CharacterDecompositionSection(
+                decomposition = decomposition,
+                onComponentClick = { comp ->
+                    onSelectComponent?.invoke(comp) ?: onSelectConstituent(comp.baseRadical ?: comp.glyph)
+                }
+            )
         }
 
         if (constituents.isNotEmpty()) {

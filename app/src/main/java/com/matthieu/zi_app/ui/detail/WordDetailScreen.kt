@@ -279,6 +279,20 @@ fun WordDetailScreen(
                         }
                     }
 
+                    // CHARACTER DECOMPOSITION & ETYMOLOGY (For single characters)
+                    uiState.decomposition?.let { decomp ->
+                        if (decomp.components.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(24.dp))
+                            CharacterDecompositionSection(
+                                decomposition = decomp,
+                                onComponentClick = { comp ->
+                                    val target = comp.baseRadical ?: comp.glyph
+                                    onNavigateToWord(target, comp.pinyin ?: "")
+                                }
+                            )
+                        }
+                    }
+
                     // CONSTITUENT CHARACTERS (For compound words)
                     if (uiState.constituents.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(24.dp))

@@ -79,6 +79,7 @@ class WordDetailViewModel(
                     // 3. Polyphonic readings & Stroke count for single character
                     val polyReadings = if (isChar) dictVocabs else emptyList()
                     val strokeCount = if (isChar) dictionaryRepository.getCharacterStroke(targetHanzi)?.strokeCount else null
+                    val decomposition = if (isChar) dictionaryRepository.getCharacterDecomposition(targetHanzi) else null
 
                     // 4. Containing compound words for single character
                     val compoundInfos = if (isChar) {
@@ -128,6 +129,7 @@ class WordDetailViewModel(
                             polyReadings = polyReadings,
                             constituents = constituentInfos,
                             compounds = compoundInfos,
+                            decomposition = decomposition,
                             strokeCount = strokeCount,
                             hskLevel = hskLevel,
                             isInStudy = isStudied,

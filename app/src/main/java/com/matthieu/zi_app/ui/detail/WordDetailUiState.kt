@@ -1,5 +1,6 @@
 package com.matthieu.zi_app.ui.detail
 
+import com.matthieu.zi_app.CharacterDecomposition
 import com.matthieu.zi_app.Vocabulary
 
 data class ConstituentCharInfo(
@@ -24,6 +25,7 @@ data class WordDetailUiState(
     val polyReadings: List<Vocabulary> = emptyList(),
     val constituents: List<ConstituentCharInfo> = emptyList(),
     val compounds: List<CompoundWordInfo> = emptyList(),
+    val decomposition: CharacterDecomposition? = null,
     val strokeCount: Int? = null,
     val hskLevel: Int? = null,
     val isInStudy: Boolean = false,
