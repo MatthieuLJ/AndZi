@@ -1,14 +1,11 @@
 package com.matthieu.zi_app.ui.dictionary
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,71 +19,66 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Casino
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.matthieu.zi_app.PinyinParser
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.ui.theme.AndZiThemeCustom
 import com.matthieu.zi_app.ui.theme.buildPinyinToneAnnotatedString
-
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.graphics.StrokeCap
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DictionaryScreen(
     viewModel: DictionaryViewModel,
+    onNavigateToWord: (hanzi: String, pinyin: String) -> Unit = { _, _ -> },
     onOpenHskBrowser: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refresh()
+        onPauseOrDispose { }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -146,7 +138,93 @@ fun DictionaryScreen(
                 )
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Filter Row 1: HSK Curriculum Level Filter
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val isAllLevels = uiState.selectedHskLevel == null
+                FilterChip(
+                    selected = isAllLevels,
+                    onClick = { viewModel.selectHskLevel(null) },
+                    label = {
+                        Text(
+                            text = "All Words",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isAllLevels) FontWeight.Bold else FontWeight.Normal
+                            )
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
+
+                for (lvl in 1..7) {
+                    val isSelected = uiState.selectedHskLevel == lvl
+                    val label = if (lvl == 7) "HSK 7+" else "HSK $lvl"
+                    val progress = uiState.hskLevelStats[lvl]
+                    val chipText = if (progress != null && progress.totalWords > 0) {
+                        "$label (${progress.percentageInt}%)"
+                    } else label
+
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { viewModel.selectHskLevel(lvl) },
+                        label = {
+                            Text(
+                                text = chipText,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Filter Row 2: Study Status & Leitner Box Filter
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DictionaryStudyFilter.values().forEach { filter ->
+                    val isSelected = uiState.selectedStudyFilter == filter
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { viewModel.selectStudyFilter(filter) },
+                        label = {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Contextual Suggestion Banner
             if (uiState.isAutoSuggested && !uiState.suggestionReason.isNullOrBlank()) {
@@ -193,56 +271,7 @@ fun DictionaryScreen(
                 }
             }
 
-            // Quick HSK Level Navigation
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = { onOpenHskBrowser(1) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.3f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "📚 HSK Lists",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                }
-
-                for (lvl in 1..7) {
-                    val label = if (lvl == 7) "HSK 7+" else "HSK $lvl"
-                    val progress = uiState.hskLevelStats[lvl]
-                    val chipText = if (progress != null && progress.totalWords > 0) {
-                        "$label (${progress.percentageInt}%)"
-                    } else label
-
-                    Surface(
-                        onClick = { onOpenHskBrowser(lvl) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-                    ) {
-                        Text(
-                            text = chipText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-
+            // Results Section
             when {
                 uiState.isSearching -> {
                     Box(
@@ -254,8 +283,10 @@ fun DictionaryScreen(
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
-                uiState.results.isEmpty() -> {
-                    if (uiState.query.isEmpty()) {
+
+                uiState.items.isEmpty() -> {
+                    if (uiState.query.isEmpty() && uiState.selectedHskLevel == null) {
+                        // Discovery View: Show HSK Curriculum Levels to browse
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -264,25 +295,17 @@ fun DictionaryScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp, bottom = 2.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = "HSK Curriculum",
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onBackground
-                                        )
-                                        Text(
-                                            text = "Browse official vocabulary lists by proficiency level",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                Column(modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)) {
+                                    Text(
+                                        text = "HSK Curriculum",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = "Select a level to browse vocabulary or search above",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
 
@@ -293,7 +316,7 @@ fun DictionaryScreen(
                                     level = lvl,
                                     label = label,
                                     progress = progress,
-                                    onClick = { onOpenHskBrowser(lvl) }
+                                    onClick = { viewModel.selectHskLevel(lvl) }
                                 )
                             }
                         }
@@ -304,15 +327,30 @@ fun DictionaryScreen(
                                 .weight(1f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "No matching words found",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "No matching words found",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (uiState.selectedHskLevel != null || uiState.selectedStudyFilter != DictionaryStudyFilter.ALL) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.selectHskLevel(null)
+                                            viewModel.selectStudyFilter(DictionaryStudyFilter.ALL)
+                                        }
+                                    ) {
+                                        Text("Clear Filters")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+
                 else -> {
+                    // Words List
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -320,38 +358,139 @@ fun DictionaryScreen(
                         contentPadding = PaddingValues(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(uiState.results, key = { "${it.chinese}_${it.pinyin}" }) { word ->
-                            DictionaryResultCard(
-                                word = word,
-                                onClick = { viewModel.selectWord(word) }
+                        items(uiState.items, key = { "${it.vocabulary.chinese}_${it.vocabulary.pinyin}" }) { item ->
+                            DictionaryWordItemCard(
+                                item = item,
+                                onClick = { onNavigateToWord(item.vocabulary.chinese, item.vocabulary.pinyin) },
+                                onToggleStudy = { viewModel.quickToggleStudy(item) }
                             )
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        // Detailed Character / Word Bottom Sheet
-        if (uiState.selectedWord != null) {
-            ModalBottomSheet(
-                onDismissRequest = { viewModel.clearSelection() },
-                sheetState = sheetState,
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                WordDetailSheetContent(
-                    word = uiState.selectedWord!!,
-                    polyReadings = uiState.selectedCharReadings,
-                    constituents = uiState.constituentCharacters,
-                    compounds = uiState.containingCompounds,
-                    isInStudy = uiState.isInStudyQueue,
-                    currentBox = uiState.currentBox,
-                    selectedTranslations = uiState.selectedTranslations,
-                    onToggleStudy = { viewModel.toggleAddToStudy(uiState.selectedWord!!) },
-                    onToggleTranslation = { viewModel.toggleTranslationForStudy(it) },
-                    onAddCustomTranslation = { viewModel.addCustomTranslation(it) },
-                    onSelectConstituent = { viewModel.selectCharacterFromConstituent(it) },
-                    onSelectCompound = { viewModel.selectWord(it) }
+@Composable
+fun DictionaryWordItemCard(
+    item: DictionaryWordItem,
+    onClick: () -> Unit,
+    onToggleStudy: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val word = item.vocabulary
+    val annotatedPinyin = buildPinyinToneAnnotatedString(word.pinyin, AndZiThemeCustom.toneColors)
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Chinese Hanzi
+            Text(
+                text = word.chinese,
+                style = if (word.chinese.length > 3) AndZiThemeCustom.chineseTypography.hanziMedium.copy(fontSize = 20.sp) else AndZiThemeCustom.chineseTypography.hanziMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.widthIn(min = 55.dp, max = 100.dp)
+            )
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            // Pinyin, English, and Badges
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = annotatedPinyin,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    if (item.hskLevel != null) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = "H${item.hskLevel}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Text(
+                    text = word.english.joinToString("; "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Action: In Deck status vs. Add button
+            if (item.isStudied) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                    modifier = Modifier.clickable { onToggleStudy() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "In Deck",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (item.leitnerBox != null) "Box ${item.leitnerBox}" else "In Deck",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onToggleStudy,
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.primary
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Add",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
             }
         }
     }
@@ -363,61 +502,15 @@ fun DictionaryResultCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val annotatedPinyin = buildPinyinToneAnnotatedString(word.pinyin, AndZiThemeCustom.toneColors)
-
-    Card(
+    DictionaryWordItemCard(
+        item = DictionaryWordItem(vocabulary = word),
+        onClick = onClick,
+        onToggleStudy = {},
         modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Chinese Character / Word
-            Text(
-                text = word.chinese,
-                style = if (word.chinese.length > 3) AndZiThemeCustom.chineseTypography.hanziMedium.copy(fontSize = 20.sp) else AndZiThemeCustom.chineseTypography.hanziMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.widthIn(min = 60.dp, max = 110.dp)
-            )
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            // Pinyin & English
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = annotatedPinyin,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = word.english.joinToString("; "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Icon(
-                imageVector = Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
+    )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun WordDetailSheetContent(
     word: Vocabulary,
@@ -435,7 +528,7 @@ fun WordDetailSheetContent(
     onAddCustomTranslation: (String) -> Unit = {}
 ) {
     val annotatedPinyin = buildPinyinToneAnnotatedString(word.pinyin, AndZiThemeCustom.toneColors)
-    var customTranslationInput by remember(word.chinese, word.pinyin) { mutableStateOf("") }
+    var customTranslationInput by androidx.compose.runtime.remember(word.chinese, word.pinyin) { androidx.compose.runtime.mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -460,7 +553,6 @@ fun WordDetailSheetContent(
                     else -> AndZiThemeCustom.chineseTypography.hanziMedium
                 }
 
-                // Chinese Characters
                 Text(
                     text = word.chinese,
                     style = hanziStyle,
@@ -469,7 +561,6 @@ fun WordDetailSheetContent(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Pinyin directly below the Chinese word
                 Text(
                     text = annotatedPinyin,
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
@@ -491,18 +582,17 @@ fun WordDetailSheetContent(
                 }
             }
 
-            // Quick Add to Study Button
             Button(
                 onClick = onToggleStudy,
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                     containerColor = if (isInStudy) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
                     contentColor = if (isInStudy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Icon(
-                    imageVector = if (isInStudy) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    imageVector = if (isInStudy) Icons.Default.Check else Icons.Default.Add,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -512,10 +602,9 @@ fun WordDetailSheetContent(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
         Spacer(modifier = Modifier.height(12.dp))
 
-        // English Definitions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -560,7 +649,7 @@ fun WordDetailSheetContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.Add,
+                        imageVector = if (isSelected) Icons.Default.Check else Icons.Default.Add,
                         contentDescription = if (isSelected) "Included in study" else "Tap to include in study",
                         tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier.size(20.dp)
@@ -592,7 +681,6 @@ fun WordDetailSheetContent(
             }
         }
 
-        // Custom English Translation Input
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -610,15 +698,6 @@ fun WordDetailSheetContent(
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        if (customTranslationInput.isNotBlank()) {
-                            onAddCustomTranslation(customTranslationInput)
-                            customTranslationInput = ""
-                        }
-                    }
-                ),
                 modifier = Modifier.weight(1f)
             )
             Button(
@@ -629,20 +708,12 @@ fun WordDetailSheetContent(
                     }
                 },
                 enabled = customTranslationInput.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Add custom translation",
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
                 Text(text = "Add")
             }
         }
 
-        // Constituent Characters (for multi-character compound words)
         if (constituents.isNotEmpty()) {
             Spacer(modifier = Modifier.height(16.dp))
             Text(
@@ -671,7 +742,6 @@ fun WordDetailSheetContent(
             }
         }
 
-        // Containing Compound Words (for single characters)
         if (compounds.isNotEmpty()) {
             Spacer(modifier = Modifier.height(16.dp))
             Text(
@@ -746,60 +816,60 @@ fun HskLevelOverviewCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
                         modifier = Modifier.size(32.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
                                 text = "$level",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (progress != null && progress.totalWords > 0) {
-                        Text(
-                            text = "${progress.studiedWords} / ${progress.totalWords}",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "(${progress.percentageInt}%)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = "Open",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.size(20.dp)
+                )
             }
 
             if (progress != null && progress.totalWords > 0) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${progress.studiedWords} / ${progress.totalWords} words",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${progress.percentageInt}%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 LinearProgressIndicator(
                     progress = { progress.percentage },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    strokeCap = StrokeCap.Round,
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round
                 )
             }
         }

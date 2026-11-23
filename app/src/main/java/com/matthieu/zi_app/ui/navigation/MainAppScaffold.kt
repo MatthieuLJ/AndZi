@@ -83,7 +83,9 @@ fun MainAppScaffold(
         }
     }
 
-    val isBottomBarVisible = currentRoute in bottomNavItems.map { it.route }
+    val isBottomBarVisible = currentRoute?.let { route ->
+        bottomNavItems.any { route.startsWith(it.route.substringBefore("?")) }
+    } ?: false
 
     Scaffold(
         bottomBar = {
@@ -113,12 +115,13 @@ fun MainAppScaffold(
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ) {
                         bottomNavItems.forEach { screen ->
-                            val isSelected = currentRoute == screen.route
+                            val isSelected = currentRoute?.startsWith(screen.route.substringBefore("?")) == true
+                            val targetRoute = if (screen == Screen.Dictionary) "dictionary" else screen.route
                             NavigationBarItem(
                                 selected = isSelected,
                                 onClick = {
-                                    if (currentRoute != screen.route) {
-                                        navController.navigate(screen.route) {
+                                    if (!isSelected) {
+                                        navController.navigate(targetRoute) {
                                             popUpTo(navController.graph.findStartDestination().id) {
                                                 saveState = true
                                             }
@@ -282,19 +285,33 @@ fun MainAppScaffold(
                 )
             }
 
-            composable(Screen.Dictionary.route) {
+            composable(
+                route = Screen.Dictionary.route,
+                arguments = listOf(
+                    navArgument("level") {
+                        type = NavType.IntType
+                        defaultValue = -1
+                    }
+                )
+            ) { backStackEntry ->
+                val levelArg = backStackEntry.arguments?.getInt("level") ?: -1
+                val initialLevel = if (levelArg in 1..7) levelArg else null
                 val dictViewModel: com.matthieu.zi_app.ui.dictionary.DictionaryViewModel = viewModel(
                     factory = com.matthieu.zi_app.ui.dictionary.DictionaryViewModel.provideFactory(
                         dictionaryRepository = appContainer.dictionaryRepository,
                         localVocabularyRepository = appContainer.vocabularyRepository,
                         studyRepository = appContainer.studyRepository,
-                        wordRecommendationEngine = appContainer.wordRecommendationEngine
+                        wordRecommendationEngine = appContainer.wordRecommendationEngine,
+                        initialHskLevel = initialLevel
                     )
                 )
                 DictionaryScreen(
                     viewModel = dictViewModel,
+                    onNavigateToWord = { hanzi, pinyin ->
+                        navController.navigate(Screen.WordDetail.createRoute(hanzi, pinyin))
+                    },
                     onOpenHskBrowser = { level ->
-                        navController.navigate(Screen.HskBrowser.createRoute(level))
+                        dictViewModel.selectHskLevel(level)
                     }
                 )
             }
@@ -309,20 +326,63 @@ fun MainAppScaffold(
                 )
             ) { backStackEntry ->
                 val level = backStackEntry.arguments?.getInt("level") ?: 1
-                val hskViewModel: com.matthieu.zi_app.ui.hsk.HskBrowserViewModel = viewModel(
-                    factory = com.matthieu.zi_app.ui.hsk.HskBrowserViewModel.provideFactory(
+                val dictViewModel: com.matthieu.zi_app.ui.dictionary.DictionaryViewModel = viewModel(
+                    factory = com.matthieu.zi_app.ui.dictionary.DictionaryViewModel.provideFactory(
                         dictionaryRepository = appContainer.dictionaryRepository,
                         localVocabularyRepository = appContainer.vocabularyRepository,
                         studyRepository = appContainer.studyRepository,
-                        initialLevel = level
+                        wordRecommendationEngine = appContainer.wordRecommendationEngine,
+                        initialHskLevel = level
                     )
                 )
-                com.matthieu.zi_app.ui.hsk.HskBrowserScreen(
-                    viewModel = hskViewModel,
-                    onNavigateBack = {
-                        if (!navController.popBackStack()) {
-                            navController.navigate(Screen.Dictionary.route)
-                        }
+                DictionaryScreen(
+                    viewModel = dictViewModel,
+                    onNavigateToWord = { hanzi, pinyin ->
+                        navController.navigate(Screen.WordDetail.createRoute(hanzi, pinyin))
+                    },
+                    onOpenHskBrowser = { lvl ->
+                        dictViewModel.selectHskLevel(lvl)
+                    }
+                )
+            }
+
+            composable(
+                route = Screen.WordDetail.route,
+                arguments = listOf(
+                    navArgument("hanzi") { type = NavType.StringType },
+                    navArgument("pinyin") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    }
+                )
+            ) { backStackEntry ->
+                val rawHanzi = backStackEntry.arguments?.getString("hanzi") ?: ""
+                val rawPinyin = backStackEntry.arguments?.getString("pinyin") ?: ""
+                val hanzi = try {
+                    java.net.URLDecoder.decode(rawHanzi, "UTF-8")
+                } catch (e: Exception) {
+                    rawHanzi
+                }
+                val pinyin = try {
+                    java.net.URLDecoder.decode(rawPinyin, "UTF-8")
+                } catch (e: Exception) {
+                    rawPinyin
+                }
+
+                val detailViewModel: com.matthieu.zi_app.ui.detail.WordDetailViewModel = viewModel(
+                    factory = com.matthieu.zi_app.ui.detail.WordDetailViewModel.provideFactory(
+                        hanzi = hanzi,
+                        pinyin = pinyin,
+                        dictionaryRepository = appContainer.dictionaryRepository,
+                        localVocabularyRepository = appContainer.vocabularyRepository,
+                        studyRepository = appContainer.studyRepository
+                    )
+                )
+                com.matthieu.zi_app.ui.detail.WordDetailScreen(
+                    viewModel = detailViewModel,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToWord = { nextHanzi, nextPinyin ->
+                        navController.navigate(Screen.WordDetail.createRoute(nextHanzi, nextPinyin))
                     }
                 )
             }

@@ -491,4 +491,55 @@ class DictionaryViewModelTest {
         assertTrue(resultWords.contains("天气"))
         assertTrue(resultWords.contains("明天"))
     }
+
+    @Test
+    fun testUnlearnedHskList_removesWordWhenWordBecomesStudied() = runBlocking {
+        // Seed HSK 1 words into dictionary
+        val w1 = Vocabulary("你", "ni3", arrayListOf("you"))
+        val w2 = Vocabulary("好", "hao3", arrayListOf("good"))
+        dictRepo.addVocabulary(w1)
+        dictRepo.addVocabulary(w2)
+        dictRepo.insertHskVocab(
+            listOf(
+                com.matthieu.zi_app.data.local.entity.HskVocabEntity("你", hskLevel = 1, freqRank = 1, isChar = 1),
+                com.matthieu.zi_app.data.local.entity.HskVocabEntity("好", hskLevel = 1, freqRank = 2, isChar = 1)
+            )
+        )
+
+        val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L, initialHskLevel = 1)
+        viewModel.selectStudyFilter(com.matthieu.zi_app.ui.dictionary.DictionaryStudyFilter.UNLEARNED)
+
+        val unlearnedInitial = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 2 }.first()
+        }
+        assertEquals(2, unlearnedInitial.items.size)
+        assertTrue(unlearnedInitial.items.any { it.vocabulary.chinese == "你" })
+        assertTrue(unlearnedInitial.items.any { it.vocabulary.chinese == "好" })
+
+        // Simulate WordDetailViewModel adding translations and studying "你"
+        val detailViewModel = com.matthieu.zi_app.ui.detail.WordDetailViewModel(
+            targetHanzi = "你",
+            targetPinyin = "ni3",
+            dictionaryRepository = dictRepo,
+            localVocabularyRepository = userVocRepo,
+            studyRepository = studyRepo
+        )
+        withTimeout(3000) { detailViewModel.uiState.filter { !it.isLoading }.first() }
+        detailViewModel.toggleTranslation("you")
+
+        // Now verify DictionaryViewModel automatically reflects that "你" is no longer in UNLEARNED!
+        val unlearnedAfter = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 1 }.first()
+        }
+        assertEquals(1, unlearnedAfter.items.size)
+        assertEquals("好", unlearnedAfter.items[0].vocabulary.chinese)
+        assertFalse(unlearnedAfter.items.any { it.vocabulary.chinese == "你" })
+
+        // When switching filter to IN_STUDY, "你" should be present!
+        viewModel.selectStudyFilter(com.matthieu.zi_app.ui.dictionary.DictionaryStudyFilter.IN_STUDY)
+        val inStudyState = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 1 && it.items[0].vocabulary.chinese == "你" }.first()
+        }
+        assertEquals("你", inStudyState.items[0].vocabulary.chinese)
+    }
 }

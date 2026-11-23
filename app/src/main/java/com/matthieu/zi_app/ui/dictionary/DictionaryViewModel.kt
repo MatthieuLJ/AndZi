@@ -10,6 +10,7 @@ import com.matthieu.zi_app.data.repository.VocabularyRepository
 import com.matthieu.zi_app.domain.recommendation.WordRecommendationEngine
 import com.matthieu.zi_app.domain.srs.ReviewGrade
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,49 +18,187 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class DictionaryViewModel(
     private val dictionaryRepository: VocabularyRepository,
     private val localVocabularyRepository: VocabularyRepository,
     private val studyRepository: StudyRepository,
     private val wordRecommendationEngine: WordRecommendationEngine = WordRecommendationEngine(dictionaryRepository),
-    private val debounceMillis: Long = 150L
+    private val debounceMillis: Long = 150L,
+    initialHskLevel: Int? = null
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(DictionaryUiState())
+    private val _uiState = MutableStateFlow(DictionaryUiState(selectedHskLevel = initialHskLevel))
     val uiState: StateFlow<DictionaryUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
     private val recentSuggestions = ArrayDeque<String>()
+    private var rawLevelWords: List<Vocabulary> = emptyList()
+    private var rawSearchResults: List<Vocabulary> = emptyList()
+    private var currentStudyRecords: Map<String, com.matthieu.zi_app.LeitnerState> = emptyMap()
 
     init {
-        loadInitialSuggestion()
         loadHskStats()
+        viewModelScope.launch {
+            studyRepository.getAllRecordsFlow().collect { records ->
+                currentStudyRecords = records.associateBy { it.hanzi }
+                refreshHskStats(records)
+                reapplyFilters()
+            }
+        }
+        if (initialHskLevel != null) {
+            loadHskWords(initialHskLevel)
+        } else {
+            loadInitialSuggestion()
+        }
+    }
+
+    fun selectHskLevel(level: Int?) {
+        val newLevel = if (_uiState.value.selectedHskLevel == level) null else level
+        _uiState.update { it.copy(selectedHskLevel = newLevel) }
+        val currentQuery = _uiState.value.query.trim()
+        if (currentQuery.isNotEmpty()) {
+            executeSearch(currentQuery, skipDebounce = true)
+        } else if (newLevel != null) {
+            loadHskWords(newLevel)
+        } else {
+            _uiState.update { it.copy(items = emptyList(), results = emptyList(), isSearching = false) }
+        }
+    }
+
+    fun selectStudyFilter(filter: DictionaryStudyFilter) {
+        _uiState.update { it.copy(selectedStudyFilter = filter) }
+        val currentQuery = _uiState.value.query.trim()
+        val currentHsk = _uiState.value.selectedHskLevel
+        if (currentQuery.isNotEmpty()) {
+            executeSearch(currentQuery, skipDebounce = true)
+        } else if (currentHsk != null) {
+            loadHskWords(currentHsk)
+        }
+    }
+
+    private fun loadHskWords(level: Int) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearching = true) }
+            try {
+                val (rawVocab, words) = withContext(Dispatchers.IO) {
+                    val raw = dictionaryRepository.getVocabularyForHskLevel(level)
+                    val studyRecords = studyRepository.getAllRecords().associateBy { it.hanzi }
+                    currentStudyRecords = studyRecords
+                    val filter = _uiState.value.selectedStudyFilter
+
+                    val mapped = raw.map { vocab ->
+                        val record = studyRecords[vocab.chinese]
+                        DictionaryWordItem(
+                            vocabulary = vocab,
+                            hskLevel = level,
+                            isStudied = record != null,
+                            leitnerBox = record?.box
+                        )
+                    }
+
+                    Pair(raw, filterWordItems(mapped, filter))
+                }
+
+                rawLevelWords = rawVocab
+                _uiState.update {
+                    it.copy(
+                        items = words,
+                        results = words.map { item -> item.vocabulary },
+                        isSearching = false,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSearching = false,
+                        errorMessage = "Failed to load HSK $level words: ${e.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun filterWordItems(items: List<DictionaryWordItem>, filter: DictionaryStudyFilter): List<DictionaryWordItem> {
+        return items.filter { item ->
+            when (filter) {
+                DictionaryStudyFilter.ALL -> true
+                DictionaryStudyFilter.UNLEARNED -> !item.isStudied
+                DictionaryStudyFilter.IN_STUDY -> item.isStudied
+                DictionaryStudyFilter.BOX_0 -> item.isStudied && item.leitnerBox == 0
+                DictionaryStudyFilter.BOX_1_3 -> item.isStudied && item.leitnerBox in 1..3
+                DictionaryStudyFilter.BOX_4_6 -> item.isStudied && item.leitnerBox in 4..6
+                DictionaryStudyFilter.BOX_7_PLUS -> item.isStudied && (item.leitnerBox ?: 0) >= 7
+            }
+        }
+    }
+
+    fun quickToggleStudy(item: DictionaryWordItem) {
+        viewModelScope.launch {
+            val vocab = item.vocabulary
+            val hanzi = vocab.chinese
+            val currentlyStudied = item.isStudied
+
+            withContext(Dispatchers.IO) {
+                if (!currentlyStudied) {
+                    localVocabularyRepository.addVocabulary(vocab)
+                    studyRepository.recordReviewGrade(hanzi, ReviewGrade.AGAIN)
+                    val newState = studyRepository.getLeitnerState(hanzi)
+                    val newBox = newState?.box ?: 0
+
+                    _uiState.update { state ->
+                        val updated = state.items.map {
+                            if (it.vocabulary.chinese == hanzi) it.copy(isStudied = true, leitnerBox = newBox) else it
+                        }
+                        state.copy(items = updated, results = updated.map { it.vocabulary })
+                    }
+                } else {
+                    studyRepository.deleteRecord(hanzi)
+                    localVocabularyRepository.deleteWord(hanzi, vocab.pinyin)
+                    if (hanzi.codePointCount(0, hanzi.length) == 1) {
+                        localVocabularyRepository.deleteCharacter(hanzi)
+                    }
+
+                    _uiState.update { state ->
+                        val updated = state.items.map {
+                            if (it.vocabulary.chinese == hanzi) it.copy(isStudied = false, leitnerBox = null) else it
+                        }
+                        state.copy(items = updated, results = updated.map { it.vocabulary })
+                    }
+                }
+            }
+            loadHskStats()
+        }
     }
 
     fun loadHskStats() {
         viewModelScope.launch {
             try {
-                val totalCounts = dictionaryRepository.getHskLevelCounts()
-                val studyRecords = studyRepository.getAllRecords()
-                val studiedHanzi = studyRecords.map { it.hanzi }.distinct()
-                val hskEntities = dictionaryRepository.getHskVocabForWords(studiedHanzi)
+                withContext(Dispatchers.IO) {
+                    val totalCounts = dictionaryRepository.getHskLevelCounts()
+                    val studyRecords = studyRepository.getAllRecords()
+                    val studiedHanzi = studyRecords.map { it.hanzi }.distinct()
+                    val hskEntities = dictionaryRepository.getHskVocabForWords(studiedHanzi)
 
-                val studiedPerLevel = mutableMapOf<Int, MutableSet<String>>()
-                for (entity in hskEntities) {
-                    if (entity.hskLevel in 1..7) {
-                        studiedPerLevel.getOrPut(entity.hskLevel) { mutableSetOf() }.add(entity.hanzi)
+                    val studiedPerLevel = mutableMapOf<Int, MutableSet<String>>()
+                    for (entity in hskEntities) {
+                        if (entity.hskLevel in 1..7) {
+                            studiedPerLevel.getOrPut(entity.hskLevel) { mutableSetOf() }.add(entity.hanzi)
+                        }
                     }
-                }
 
-                val stats = (1..7).associateWith { lvl ->
-                    val total = totalCounts[lvl] ?: 0
-                    val studied = studiedPerLevel[lvl]?.size ?: 0
-                    com.matthieu.zi_app.ui.hsk.HskLevelProgress(level = lvl, totalWords = total, studiedWords = studied)
-                }
+                    val stats = (1..7).associateWith { lvl ->
+                        val total = totalCounts[lvl] ?: 0
+                        val studied = studiedPerLevel[lvl]?.size ?: 0
+                        com.matthieu.zi_app.ui.hsk.HskLevelProgress(level = lvl, totalWords = total, studiedWords = studied)
+                    }
 
-                _uiState.update { it.copy(hskLevelStats = stats) }
+                    _uiState.update { it.copy(hskLevelStats = stats) }
+                }
             } catch (e: Exception) {
                 // Ignore stats load failure
             }
@@ -70,31 +209,33 @@ class DictionaryViewModel(
         suggestionJob?.cancel()
         suggestionJob = viewModelScope.launch {
             try {
-                val knownChars = localVocabularyRepository.getAllDistinctHanzi().toSet()
-                val deckRecords = studyRepository.getAllRecords().map { it.hanzi }.toSet()
-                val allUserVoc = localVocabularyRepository.getAllVocabulary().map { it.chinese }.toSet()
-                val deckWords = deckRecords + allUserVoc
-                val excluded = (recentSuggestions + listOfNotNull(_uiState.value.suggestedWord)).toSet()
+                withContext(Dispatchers.IO) {
+                    val knownChars = localVocabularyRepository.getAllDistinctHanzi().toSet()
+                    val deckRecords = studyRepository.getAllRecords().map { it.hanzi }.toSet()
+                    val allUserVoc = localVocabularyRepository.getAllVocabulary().map { it.chinese }.toSet()
+                    val deckWords = deckRecords + allUserVoc
+                    val excluded = (recentSuggestions + listOfNotNull(_uiState.value.suggestedWord)).toSet()
 
-                val recommendation = wordRecommendationEngine.recommendNextWord(
-                    knownCharacters = knownChars,
-                    deckWords = deckWords,
-                    excludedWords = excluded
-                )
-                recentSuggestions.addLast(recommendation.word)
-                while (recentSuggestions.size > 25) {
-                    recentSuggestions.removeFirst()
-                }
-
-                _uiState.update {
-                    it.copy(
-                        query = recommendation.word,
-                        suggestedWord = recommendation.word,
-                        suggestionReason = recommendation.reason.formatDisplay(),
-                        isAutoSuggested = true
+                    val recommendation = wordRecommendationEngine.recommendNextWord(
+                        knownCharacters = knownChars,
+                        deckWords = deckWords,
+                        excludedWords = excluded
                     )
+                    recentSuggestions.addLast(recommendation.word)
+                    while (recentSuggestions.size > 25) {
+                        recentSuggestions.removeFirst()
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            query = recommendation.word,
+                            suggestedWord = recommendation.word,
+                            suggestionReason = recommendation.reason.formatDisplay(),
+                            isAutoSuggested = true
+                        )
+                    }
                 }
-                executeSearch(recommendation.word, skipDebounce = true)
+                executeSearch(_uiState.value.query, skipDebounce = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -108,31 +249,33 @@ class DictionaryViewModel(
         suggestionJob?.cancel()
         suggestionJob = viewModelScope.launch {
             try {
-                val knownChars = localVocabularyRepository.getAllDistinctHanzi().toSet()
-                val deckRecords = studyRepository.getAllRecords().map { it.hanzi }.toSet()
-                val allUserVoc = localVocabularyRepository.getAllVocabulary().map { it.chinese }.toSet()
-                val deckWords = deckRecords + allUserVoc
-                val excluded = (recentSuggestions + listOfNotNull(_uiState.value.suggestedWord)).toSet()
+                withContext(Dispatchers.IO) {
+                    val knownChars = localVocabularyRepository.getAllDistinctHanzi().toSet()
+                    val deckRecords = studyRepository.getAllRecords().map { it.hanzi }.toSet()
+                    val allUserVoc = localVocabularyRepository.getAllVocabulary().map { it.chinese }.toSet()
+                    val deckWords = deckRecords + allUserVoc
+                    val excluded = (recentSuggestions + listOfNotNull(_uiState.value.suggestedWord)).toSet()
 
-                val recommendation = wordRecommendationEngine.recommendNextWord(
-                    knownCharacters = knownChars,
-                    deckWords = deckWords,
-                    excludedWords = excluded
-                )
-                recentSuggestions.addLast(recommendation.word)
-                while (recentSuggestions.size > 25) {
-                    recentSuggestions.removeFirst()
-                }
-
-                _uiState.update {
-                    it.copy(
-                        query = recommendation.word,
-                        suggestedWord = recommendation.word,
-                        suggestionReason = recommendation.reason.formatDisplay(),
-                        isAutoSuggested = true
+                    val recommendation = wordRecommendationEngine.recommendNextWord(
+                        knownCharacters = knownChars,
+                        deckWords = deckWords,
+                        excludedWords = excluded
                     )
+                    recentSuggestions.addLast(recommendation.word)
+                    while (recentSuggestions.size > 25) {
+                        recentSuggestions.removeFirst()
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            query = recommendation.word,
+                            suggestedWord = recommendation.word,
+                            suggestionReason = recommendation.reason.formatDisplay(),
+                            isAutoSuggested = true
+                        )
+                    }
                 }
-                executeSearch(recommendation.word, skipDebounce = true)
+                executeSearch(_uiState.value.query, skipDebounce = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -158,8 +301,15 @@ class DictionaryViewModel(
         searchJob?.cancel()
 
         val trimmed = searchQuery.trim()
+        val hskFilter = _uiState.value.selectedHskLevel
+        val studyFilter = _uiState.value.selectedStudyFilter
+
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(results = emptyList(), isSearching = false) }
+            if (hskFilter != null) {
+                loadHskWords(hskFilter)
+            } else {
+                _uiState.update { it.copy(items = emptyList(), results = emptyList(), isSearching = false) }
+            }
             return
         }
 
@@ -169,10 +319,39 @@ class DictionaryViewModel(
             }
             _uiState.update { it.copy(isSearching = true) }
             try {
-                val searchResults = dictionaryRepository.search(trimmed, limit = 60)
+                val (rawResults, searchItems) = withContext(Dispatchers.IO) {
+                    val searchResults = dictionaryRepository.search(trimmed, limit = 80)
+                    val hanziList = searchResults.map { it.chinese }.distinct()
+                    val hskMap = dictionaryRepository.getHskVocabForWords(hanziList).associateBy { it.hanzi }
+                    val studyRecords = studyRepository.getAllRecords().associateBy { it.hanzi }
+                    currentStudyRecords = studyRecords
+
+                    val mapped = searchResults.map { vocab ->
+                        val hskLvl = hskMap[vocab.chinese]?.hskLevel?.takeIf { it in 1..7 }
+                        val record = studyRecords[vocab.chinese]
+                        DictionaryWordItem(
+                            vocabulary = vocab,
+                            hskLevel = hskLvl,
+                            isStudied = record != null,
+                            leitnerBox = record?.box
+                        )
+                    }
+
+                    // Apply HSK filter if selected
+                    val hskFiltered = if (hskFilter != null) {
+                        mapped.filter { it.hskLevel == hskFilter }
+                    } else {
+                        mapped
+                    }
+
+                    Pair(searchResults, filterWordItems(hskFiltered, studyFilter))
+                }
+
+                rawSearchResults = rawResults
                 _uiState.update {
                     it.copy(
-                        results = searchResults,
+                        items = searchItems,
+                        results = searchItems.map { item -> item.vocabulary },
                         isSearching = false,
                         errorMessage = null
                     )
@@ -188,28 +367,112 @@ class DictionaryViewModel(
         }
     }
 
+    fun refresh() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val records = studyRepository.getAllRecords()
+                currentStudyRecords = records.associateBy { it.hanzi }
+                refreshHskStats(records)
+            }
+            val currentQuery = _uiState.value.query.trim()
+            val currentHsk = _uiState.value.selectedHskLevel
+            if (currentQuery.isNotEmpty()) {
+                executeSearch(currentQuery, skipDebounce = true)
+            } else if (currentHsk != null) {
+                loadHskWords(currentHsk)
+            }
+        }
+    }
+
+    private fun reapplyFilters() {
+        val currentQuery = _uiState.value.query.trim()
+        val currentHsk = _uiState.value.selectedHskLevel
+        val filter = _uiState.value.selectedStudyFilter
+
+        if (currentQuery.isNotEmpty()) {
+            if (rawSearchResults.isNotEmpty()) {
+                val hanziList = rawSearchResults.map { it.chinese }.distinct()
+                viewModelScope.launch(Dispatchers.IO) {
+                    val hskMap = dictionaryRepository.getHskVocabForWords(hanziList).associateBy { it.hanzi }
+                    val mapped = rawSearchResults.map { vocab ->
+                        val hskLvl = hskMap[vocab.chinese]?.hskLevel?.takeIf { it in 1..7 }
+                        val record = currentStudyRecords[vocab.chinese]
+                        DictionaryWordItem(
+                            vocabulary = vocab,
+                            hskLevel = hskLvl,
+                            isStudied = record != null,
+                            leitnerBox = record?.box
+                        )
+                    }
+                    val hskFiltered = if (currentHsk != null) mapped.filter { it.hskLevel == currentHsk } else mapped
+                    val filtered = filterWordItems(hskFiltered, filter)
+                    _uiState.update {
+                        it.copy(items = filtered, results = filtered.map { item -> item.vocabulary })
+                    }
+                }
+            }
+        } else if (currentHsk != null) {
+            if (rawLevelWords.isNotEmpty()) {
+                val mapped = rawLevelWords.map { vocab ->
+                    val record = currentStudyRecords[vocab.chinese]
+                    DictionaryWordItem(
+                        vocabulary = vocab,
+                        hskLevel = currentHsk,
+                        isStudied = record != null,
+                        leitnerBox = record?.box
+                    )
+                }
+                val filtered = filterWordItems(mapped, filter)
+                _uiState.update {
+                    it.copy(items = filtered, results = filtered.map { item -> item.vocabulary })
+                }
+            }
+        }
+    }
+
+    private fun refreshHskStats(studyRecords: List<com.matthieu.zi_app.LeitnerState>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val totalCounts = dictionaryRepository.getHskLevelCounts()
+                val studiedHanzi = studyRecords.map { it.hanzi }.distinct()
+                val hskEntities = dictionaryRepository.getHskVocabForWords(studiedHanzi)
+
+                val studiedPerLevel = mutableMapOf<Int, MutableSet<String>>()
+                for (entity in hskEntities) {
+                    if (entity.hskLevel in 1..7) {
+                        studiedPerLevel.getOrPut(entity.hskLevel) { mutableSetOf() }.add(entity.hanzi)
+                    }
+                }
+
+                val stats = (1..7).associateWith { lvl ->
+                    val total = totalCounts[lvl] ?: 0
+                    val studied = studiedPerLevel[lvl]?.size ?: 0
+                    com.matthieu.zi_app.ui.hsk.HskLevelProgress(level = lvl, totalWords = total, studiedWords = studied)
+                }
+
+                _uiState.update { it.copy(hskLevelStats = stats) }
+            } catch (e: Exception) {
+                // Ignore stats load failure
+            }
+        }
+    }
+
     fun selectWord(vocabulary: Vocabulary) {
         viewModelScope.launch {
             val hanzi = vocabulary.chinese
             val charCount = hanzi.codePointCount(0, hanzi.length)
 
-            // Polyphonic readings if single character
             val polyReadings = if (charCount == 1) {
                 dictionaryRepository.getVocabularyForChinese(hanzi)
             } else emptyList()
 
-            // Containing compound words
             val containingCompounds = if (charCount == 1) {
                 dictionaryRepository.getWordsContainingCharacter(hanzi).take(30)
             } else emptyList()
 
-            // Constituent single characters if compound word
             val constituents = if (charCount > 1) hanzi.toCodePointStrings() else emptyList()
 
-            // Check if word is already tracked in Leitner study
             val leitnerState = studyRepository.getLeitnerState(hanzi)
-
-            // Check existing local translations
             val localVocabs = localVocabularyRepository.getVocabularyForChinese(hanzi)
             val localMatching = localVocabs.find { it.pinyin == vocabulary.pinyin } ?: localVocabs.firstOrNull()
 
@@ -282,14 +545,12 @@ class DictionaryViewModel(
                 currentSelected + cleanTrans
             }
 
-            // Sync with local repository
             if (isSelected) {
                 localVocabularyRepository.removeTranslation(word.chinese, word.pinyin, cleanTrans)
             } else {
                 localVocabularyRepository.addTranslation(word.chinese, word.pinyin, cleanTrans)
             }
 
-            // Ensure card is in Leitner study queue if selecting
             var isInStudy = _uiState.value.isInStudyQueue
             var box = _uiState.value.currentBox
             if (!isSelected && !isInStudy) {
@@ -352,7 +613,6 @@ class DictionaryViewModel(
             val isCurrentlyStudying = _uiState.value.isInStudyQueue || currentState != null
 
             if (!isCurrentlyStudying) {
-                // Determine translations: if some are already selected, use them; otherwise add all CEDICT translations
                 val translationsToUse = if (_uiState.value.selectedTranslations.isNotEmpty()) {
                     _uiState.value.selectedTranslations.toList()
                 } else {
@@ -373,7 +633,6 @@ class DictionaryViewModel(
                     )
                 }
             } else {
-                // Remove from study and deselect all translations
                 studyRepository.deleteRecord(hanzi)
                 localVocabularyRepository.deleteWord(hanzi, vocabulary.pinyin)
                 if (hanzi.codePointCount(0, hanzi.length) == 1) {
@@ -397,7 +656,8 @@ class DictionaryViewModel(
             dictionaryRepository: VocabularyRepository,
             localVocabularyRepository: VocabularyRepository,
             studyRepository: StudyRepository,
-            wordRecommendationEngine: WordRecommendationEngine = WordRecommendationEngine(dictionaryRepository)
+            wordRecommendationEngine: WordRecommendationEngine = WordRecommendationEngine(dictionaryRepository),
+            initialHskLevel: Int? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -405,7 +665,8 @@ class DictionaryViewModel(
                     dictionaryRepository,
                     localVocabularyRepository,
                     studyRepository,
-                    wordRecommendationEngine = wordRecommendationEngine
+                    wordRecommendationEngine = wordRecommendationEngine,
+                    initialHskLevel = initialHskLevel
                 ) as T
             }
         }

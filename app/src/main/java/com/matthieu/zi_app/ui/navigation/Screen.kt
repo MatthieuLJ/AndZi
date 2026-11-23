@@ -29,11 +29,13 @@ sealed class Screen(
     )
 
     data object Dictionary : Screen(
-        route = "dictionary",
+        route = "dictionary?level={level}",
         title = "Dictionary",
         selectedIcon = Icons.Filled.Book,
         unselectedIcon = Icons.Outlined.Book
-    )
+    ) {
+        fun createRoute(level: Int? = null) = if (level != null) "dictionary?level=$level" else "dictionary?level=-1"
+    }
 
     data object Analytics : Screen(
         route = "analytics",
@@ -78,7 +80,20 @@ sealed class Screen(
         selectedIcon = Icons.Filled.School,
         unselectedIcon = Icons.Outlined.School
     ) {
-        fun createRoute(level: Int = 1) = "hsk_browser?level=$level"
+        fun createRoute(level: Int = 1) = "dictionary?level=$level"
+    }
+
+    data object WordDetail : Screen(
+        route = "word_detail/{hanzi}?pinyin={pinyin}",
+        title = "Word Detail",
+        selectedIcon = Icons.Filled.Book,
+        unselectedIcon = Icons.Outlined.Book
+    ) {
+        fun createRoute(hanzi: String, pinyin: String = ""): String {
+            val encodedHanzi = java.net.URLEncoder.encode(hanzi, "UTF-8")
+            val encodedPinyin = java.net.URLEncoder.encode(pinyin, "UTF-8")
+            return if (pinyin.isNotEmpty()) "word_detail/$encodedHanzi?pinyin=$encodedPinyin" else "word_detail/$encodedHanzi"
+        }
     }
 
     data object PodcastCatalog : Screen(
