@@ -15,6 +15,8 @@ import tempfile
 import time
 import zipfile
 
+ROOM_IDENTITY_HASH = "cd1cfb00d9b2522f6816d99955e26435"
+
 # Radical variant to base character mapping, with English gloss and standard pronunciation
 RADICAL_BASE_MAP = {
     '氵': {'base': '水', 'name': 'water radical (three dots)', 'pinyin': 'shuǐ', 'meaning': 'water'},
@@ -298,6 +300,11 @@ def main():
             (`hanzi`, `type`, `hint`, `semantic`, `phonetic`, `decomposition`, `components`)
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, records)
+
+        # Update Room master table and user_version to 12
+        cursor.execute("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);")
+        cursor.execute(f"INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '{ROOM_IDENTITY_HASH}');")
+        cursor.execute("PRAGMA user_version = 12;")
 
         conn.commit()
         print("Vacuuming database...")

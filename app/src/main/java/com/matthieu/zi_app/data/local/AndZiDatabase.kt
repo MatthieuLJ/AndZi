@@ -8,6 +8,7 @@ import com.matthieu.zi_app.data.local.dao.LeitnerDao
 import com.matthieu.zi_app.data.local.dao.VocabularyDao
 import com.matthieu.zi_app.data.local.entity.CharPinyinEntity
 import com.matthieu.zi_app.data.local.entity.CharSimilarityEntity
+import com.matthieu.zi_app.data.local.entity.CharacterDecompositionEntity
 import com.matthieu.zi_app.data.local.entity.CharacterStrokeEntity
 import com.matthieu.zi_app.data.local.entity.ChineseWordEntity
 import com.matthieu.zi_app.data.local.entity.EnglishTranslationEntity
@@ -33,9 +34,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LeitnerRecordEntity::class,
         HskVocabEntity::class,
         CharSimilarityEntity::class,
-        CharacterStrokeEntity::class
+        CharacterStrokeEntity::class,
+        CharacterDecompositionEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = true
 )
 abstract class AndZiDatabase : RoomDatabase() {
@@ -46,8 +48,8 @@ abstract class AndZiDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_NAME = "HANZI_DB"
         const val CEDICT_DATABASE_NAME = "cedict_db"
-        const val DATABASE_VERSION = 11
-        const val ROOM_IDENTITY_HASH = "02c7ff0cb38f6ed515f68acbc113f675"
+        const val DATABASE_VERSION = 12
+        const val ROOM_IDENTITY_HASH = "cd1cfb00d9b2522f6816d99955e26435"
 
         @Volatile
         private var INSTANCE: AndZiDatabase? = null
@@ -334,12 +336,33 @@ abstract class AndZiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `character_decomposition` (
+                        `hanzi` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `hint` TEXT,
+                        `semantic` TEXT,
+                        `phonetic` TEXT,
+                        `decomposition` TEXT,
+                        `components` TEXT NOT NULL,
+                        PRIMARY KEY(`hanzi`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_char_decomp_hanzi` ON `character_decomposition` (`hanzi`)")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_6_7,
             MIGRATION_7_8,
             MIGRATION_8_9,
             MIGRATION_9_10,
-            MIGRATION_10_11
+            MIGRATION_10_11,
+            MIGRATION_11_12
         )
 
         fun createInMemory(context: Context): AndZiDatabase {

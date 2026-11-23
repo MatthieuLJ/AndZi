@@ -404,6 +404,60 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    fun testMigration11To12CreatesCharacterDecompositionTable() {
+        val dbFile = context.getDatabasePath(testDbName)
+        dbFile.parentFile?.mkdirs()
+
+        // 1. Create v11 database
+        val sqliteDb = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqliteDb.version = 11
+        sqliteDb.close()
+
+        // 2. Run MIGRATION_11_12
+        val factory = FrameworkSQLiteOpenHelperFactory()
+        val helper = factory.create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(testDbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(12) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        AndZiDatabase.MIGRATION_11_12.migrate(db)
+                    }
+                })
+                .build()
+        )
+        val migratedDb = helper.writableDatabase
+
+        // 3. Verify character_decomposition table exists
+        val tableCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='character_decomposition'")
+        assertEquals(1, tableCursor.count)
+        tableCursor.close()
+
+        // 4. Verify index exists
+        val indexCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_char_decomp_hanzi'")
+        assertEquals(1, indexCursor.count)
+        indexCursor.close()
+
+        // 5. Verify insert and query
+        migratedDb.execSQL(
+            """
+            INSERT INTO character_decomposition (hanzi, type, hint, semantic, phonetic, decomposition, components)
+            VALUES ('晴', 'pictophonetic', 'sun', '日', '青', '⿰日青', '[{"glyph":"日","role":"semantic","meaning":"sun"},{"glyph":"青","role":"phonetic","pinyin":"qīng"}]')
+            """.trimIndent()
+        )
+        val dataCursor = migratedDb.query("SELECT type, hint, semantic, phonetic, decomposition FROM character_decomposition WHERE hanzi = '晴'")
+        assertTrue(dataCursor.moveToFirst())
+        assertEquals("pictophonetic", dataCursor.getString(0))
+        assertEquals("sun", dataCursor.getString(1))
+        assertEquals("日", dataCursor.getString(2))
+        assertEquals("青", dataCursor.getString(3))
+        assertEquals("⿰日青", dataCursor.getString(4))
+        dataCursor.close()
+
+        migratedDb.close()
+    }
+
+    @Test
     fun testProgressDatabaseMigration1To2() = runBlocking {
         val dbFile = context.getDatabasePath(testProgressDbName)
         dbFile.parentFile?.mkdirs()

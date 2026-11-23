@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.matthieu.zi_app.data.local.entity.CharPinyinEntity
 import com.matthieu.zi_app.data.local.entity.CharSimilarityEntity
+import com.matthieu.zi_app.data.local.entity.CharacterDecompositionEntity
 import com.matthieu.zi_app.data.local.entity.CharacterStrokeEntity
 import com.matthieu.zi_app.data.local.entity.ChineseWordEntity
 import com.matthieu.zi_app.data.local.entity.EnglishTranslationEntity
@@ -307,4 +308,11 @@ interface VocabularyDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCharacterStrokes(entities: List<CharacterStrokeEntity>)
+
+    // --- Character Decomposition ---
+    @Query("SELECT * FROM character_decomposition WHERE hanzi = :hanzi LIMIT 1")
+    suspend fun getCharacterDecomposition(hanzi: String): CharacterDecompositionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCharacterDecompositions(entities: List<CharacterDecompositionEntity>)
 }
