@@ -286,8 +286,10 @@ fun WordDetailScreen(
                             CharacterDecompositionSection(
                                 decomposition = decomp,
                                 onComponentClick = { comp ->
-                                    val target = comp.baseRadical ?: comp.glyph
-                                    onNavigateToWord(target, comp.pinyin ?: "")
+                                    val target = (comp.baseRadical?.takeIf { it != "null" } ?: comp.glyph).trim()
+                                    if (target.isNotEmpty() && target != "null" && target != "?" && target != "？") {
+                                        onNavigateToWord(target, "")
+                                    }
                                 }
                             )
                         }

@@ -413,14 +413,18 @@ class VocabularyRepository(
             val compList = ArrayList<CharacterComponent>(compArray.length())
             for (i in 0 until compArray.length()) {
                 val obj = compArray.getJSONObject(i)
+                val optNullable = { key: String ->
+                    if (!obj.has(key) || obj.isNull(key)) null
+                    else obj.optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
+                }
                 compList.add(
                     CharacterComponent(
                         glyph = obj.optString("glyph", ""),
                         role = obj.optString("role", "component"),
-                        pinyin = obj.optString("pinyin").takeIf { it.isNotBlank() },
-                        meaning = obj.optString("meaning").takeIf { it.isNotBlank() },
-                        hint = obj.optString("hint").takeIf { it.isNotBlank() },
-                        baseRadical = obj.optString("base_radical").takeIf { it.isNotBlank() }
+                        pinyin = optNullable("pinyin"),
+                        meaning = optNullable("meaning"),
+                        hint = optNullable("hint"),
+                        baseRadical = optNullable("base_radical")
                     )
                 )
             }
