@@ -3,6 +3,7 @@ package com.matthieu.zi_app.ui
 import androidx.test.core.app.ApplicationProvider
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.data.local.AndZiDatabase
+import com.matthieu.zi_app.data.local.entity.CharacterDecompositionEntity
 import com.matthieu.zi_app.data.local.entity.CharacterStrokeEntity
 import com.matthieu.zi_app.data.local.entity.HskVocabEntity
 import com.matthieu.zi_app.data.repository.StudyRepository
@@ -175,5 +176,49 @@ class WordDetailViewModelTest {
         }
         assertTrue(state2.selectedTranslations.contains("to watch"))
         assertTrue(state2.word?.english?.contains("to watch") == true)
+    }
+
+    @Test
+    fun testSingleCharacter_loadsCharacterDecomposition() = runBlocking {
+        val word = Vocabulary("晴", "qing2", arrayListOf("clear", "fine"))
+        dictRepo.addVocabulary(word)
+
+        val decompJson = """
+            [
+                {"glyph":"日","role":"semantic","meaning":"sun, day","pinyin":"rì"},
+                {"glyph":"青","role":"phonetic","meaning":"nature's color","pinyin":"qīng","hint":"gives sound qīng"}
+            ]
+        """.trimIndent()
+        val decompEntity = CharacterDecompositionEntity(
+            hanzi = "晴",
+            type = "pictophonetic",
+            hint = "A sun 日 indicates clear weather; 青 provides the sound qīng",
+            semantic = "日",
+            phonetic = "青",
+            decomposition = "⿰日青",
+            components = decompJson
+        )
+        dictDb.vocabularyDao().insertCharacterDecompositions(listOf(decompEntity))
+
+        val viewModel = WordDetailViewModel(
+            targetHanzi = "晴",
+            targetPinyin = "qing2",
+            dictionaryRepository = dictRepo,
+            localVocabularyRepository = userVocRepo,
+            studyRepository = studyRepo
+        )
+
+        val state = withTimeout(3000) { viewModel.uiState.filter { !it.isLoading }.first() }
+
+        assertNotNull(state.decomposition)
+        assertEquals("晴", state.decomposition?.hanzi)
+        assertEquals("pictophonetic", state.decomposition?.type)
+        assertEquals("日", state.decomposition?.semantic)
+        assertEquals("青", state.decomposition?.phonetic)
+        assertEquals(2, state.decomposition?.components?.size)
+        assertEquals("日", state.decomposition?.components?.get(0)?.glyph)
+        assertEquals("semantic", state.decomposition?.components?.get(0)?.role)
+        assertEquals("青", state.decomposition?.components?.get(1)?.glyph)
+        assertEquals("phonetic", state.decomposition?.components?.get(1)?.role)
     }
 }

@@ -281,4 +281,67 @@ class DictionaryScreenTest {
 
         org.junit.Assert.assertEquals("to care for", addedCustomTranslation)
     }
+
+    @Test
+    fun testWordDetailSheetContent_rendersCharacterDecompositionAndHandlesClicks() {
+        val word = Vocabulary("清", "qing1", arrayListOf("clean", "clear"))
+        val decomp = com.matthieu.zi_app.CharacterDecomposition(
+            hanzi = "清",
+            type = "pictophonetic",
+            hint = "Water 氵 indicates clarity; 青 provides the sound qīng",
+            semantic = "氵",
+            phonetic = "青",
+            decomposition = "⿰氵青",
+            components = listOf(
+                com.matthieu.zi_app.CharacterComponent(
+                    glyph = "氵",
+                    role = "semantic",
+                    pinyin = "shuǐ",
+                    meaning = "water",
+                    baseRadical = "水"
+                ),
+                com.matthieu.zi_app.CharacterComponent(
+                    glyph = "青",
+                    role = "phonetic",
+                    pinyin = "qīng",
+                    meaning = "nature's color"
+                )
+            )
+        )
+
+        var clickedComponent: com.matthieu.zi_app.CharacterComponent? = null
+
+        composeTestRule.setContent {
+            AndZiTheme {
+                WordDetailSheetContent(
+                    word = word,
+                    polyReadings = emptyList(),
+                    constituents = emptyList(),
+                    compounds = emptyList(),
+                    isInStudy = false,
+                    currentBox = null,
+                    selectedTranslations = emptySet(),
+                    onToggleStudy = {},
+                    onToggleTranslation = {},
+                    onSelectConstituent = {},
+                    onSelectCompound = {},
+                    decomposition = decomp,
+                    onSelectComponent = { clickedComponent = it }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Components & Etymology").performScrollTo().assertExists()
+        composeTestRule.onNodeWithText("形声 Phono-Semantic").assertExists()
+        composeTestRule.onNodeWithText("Water 氵 indicates clarity; 青 provides the sound qīng").assertExists()
+        composeTestRule.onNodeWithText("意 (Meaning)").assertExists()
+        composeTestRule.onNodeWithText("声 (Sound)").assertExists()
+        composeTestRule.onNodeWithText("Variant form of radical 水 • Tap to explore").assertExists()
+
+        // Tap the radical component
+        composeTestRule.onNodeWithText("氵").performScrollTo().performClick()
+        org.junit.Assert.assertNotNull(clickedComponent)
+        org.junit.Assert.assertEquals("氵", clickedComponent?.glyph)
+        org.junit.Assert.assertEquals("水", clickedComponent?.baseRadical)
+    }
 }
