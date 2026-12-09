@@ -490,4 +490,96 @@ class DictionaryScreenTest {
         dictDb.close()
         userDb.close()
     }
+
+    @Test
+    fun testDictionaryScreen_preservesScrollPositionAfterNavigatingToWordDetailAndRefreshing() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dictDb = com.matthieu.zi_app.data.local.AndZiDatabase.createInMemory(context)
+        val userDb = com.matthieu.zi_app.data.local.AndZiDatabase.createInMemory(context)
+        val dictRepo = com.matthieu.zi_app.data.repository.VocabularyRepository(dictDb.vocabularyDao())
+        val userVocRepo = com.matthieu.zi_app.data.repository.VocabularyRepository(userDb.vocabularyDao())
+        val studyRepo = com.matthieu.zi_app.data.repository.StudyRepository(userDb.leitnerDao())
+
+        kotlinx.coroutines.runBlocking {
+            val hsk1Entities = mutableListOf<com.matthieu.zi_app.data.local.entity.HskVocabEntity>()
+            for (i in 1..30) {
+                val hanzi = (0x4E00 + i).toChar().toString()
+                dictRepo.addVocabulary(Vocabulary(hanzi, "zi4", arrayListOf("meaning_$i")))
+                hsk1Entities.add(
+                    com.matthieu.zi_app.data.local.entity.HskVocabEntity(hanzi, hskLevel = 1, freqRank = i, isChar = 1)
+                )
+            }
+            dictRepo.insertHskVocab(hsk1Entities)
+        }
+
+        val viewModel = com.matthieu.zi_app.ui.dictionary.DictionaryViewModel(
+            dictRepo,
+            userVocRepo,
+            studyRepo,
+            debounceMillis = 0L,
+            initialHskLevel = 1
+        )
+        viewModel.selectStudyFilter(com.matthieu.zi_app.ui.dictionary.DictionaryStudyFilter.UNLEARNED)
+
+        val showDictionary = androidx.compose.runtime.mutableStateOf(true)
+        var navigatedHanzi: String? = null
+
+        composeTestRule.setContent {
+            AndZiTheme {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier.size(width = 400.dp, height = 650.dp)
+                ) {
+                    if (showDictionary.value) {
+                        com.matthieu.zi_app.ui.dictionary.DictionaryScreen(
+                            viewModel = viewModel,
+                            onNavigateToWord = { hanzi, _ ->
+                                navigatedHanzi = hanzi
+                                showDictionary.value = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(3000) {
+            !viewModel.uiState.value.isSearching && viewModel.uiState.value.items.size == 30
+        }
+        composeTestRule.waitForIdle()
+
+        // Scroll down to item index 17 ("meaning_18")
+        composeTestRule.onNode(androidx.compose.ui.test.hasScrollToIndexAction())
+            .performScrollToIndex(17)
+        composeTestRule.waitForIdle()
+
+        // Verify item 18 is on screen and item 1 is off screen
+        composeTestRule.onNodeWithText("meaning_18").assertExists()
+        composeTestRule.onNodeWithText("meaning_1").assertDoesNotExist()
+        assertTrue(viewModel.savedScrollIndex > 10)
+
+        // Tap item 18 -> navigates to WordDetail (unmounting DictionaryScreen)
+        composeTestRule.onNodeWithText("meaning_18").performClick()
+        composeTestRule.waitForIdle()
+        val targetHanzi = navigatedHanzi!!
+
+        // Simulate adding that word to study inside WordDetailScreen (removing it from UNLEARNED)
+        kotlinx.coroutines.runBlocking {
+            userVocRepo.addVocabulary(Vocabulary(targetHanzi, "zi4", arrayListOf("meaning_18")))
+            studyRepo.recordReviewGrade(targetHanzi, com.matthieu.zi_app.domain.srs.ReviewGrade.AGAIN)
+        }
+
+        // Navigate back to DictionaryScreen -> list refreshes (29 items) AND stays near meaning_19 instead of jumping to top!
+        composeTestRule.runOnIdle { showDictionary.value = true }
+        composeTestRule.waitUntil(3000) {
+            !viewModel.uiState.value.isSearching && viewModel.uiState.value.items.size == 29
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("meaning_18").assertDoesNotExist()
+        composeTestRule.onNodeWithText("meaning_1").assertDoesNotExist()
+        composeTestRule.onNodeWithText("meaning_19").assertExists()
+
+        dictDb.close()
+        userDb.close()
+    }
 }

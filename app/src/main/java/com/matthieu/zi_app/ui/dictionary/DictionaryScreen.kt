@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -64,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,13 +103,63 @@ fun DictionaryScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val wordsListState = rememberLazyListState()
-    val isWordsListScrollable by remember {
+    val initialScroll = remember(viewModel) {
+        viewModel.resolveRestoredScrollPosition(uiState.items)
+    }
+    val wordsListState = remember(viewModel) {
+        LazyListState(
+            firstVisibleItemIndex = initialScroll.first,
+            firstVisibleItemScrollOffset = initialScroll.second
+        )
+    }
+    var hasRestoredScroll by remember(viewModel) {
+        mutableStateOf(
+            uiState.items.isNotEmpty() ||
+                (viewModel.savedScrollIndex == 0 && viewModel.savedScrollOffset == 0)
+        )
+    }
+    val isWordsListScrollable by remember(wordsListState) {
         derivedStateOf { wordsListState.canScrollForward || wordsListState.canScrollBackward }
     }
 
-    LaunchedEffect(uiState.query, uiState.selectedHskLevel, uiState.selectedStudyFilter) {
-        wordsListState.scrollToItem(0)
+    LaunchedEffect(uiState.items.isNotEmpty()) {
+        if (!hasRestoredScroll && uiState.items.isNotEmpty()) {
+            val (restoredIdx, restoredOffset) = viewModel.resolveRestoredScrollPosition(uiState.items)
+            wordsListState.scrollToItem(restoredIdx, restoredOffset)
+            hasRestoredScroll = true
+        }
+    }
+
+    val currentFilterKey = Triple(uiState.query, uiState.selectedHskLevel, uiState.selectedStudyFilter)
+    var lastFilterKey by remember(viewModel) { mutableStateOf(currentFilterKey) }
+    LaunchedEffect(currentFilterKey) {
+        if (lastFilterKey != currentFilterKey) {
+            lastFilterKey = currentFilterKey
+            hasRestoredScroll = true
+            wordsListState.scrollToItem(0)
+        }
+    }
+
+    val currentItemsState = rememberUpdatedState(uiState.items)
+    val isSearchingState = rememberUpdatedState(uiState.isSearching)
+    LaunchedEffect(wordsListState, hasRestoredScroll) {
+        if (!hasRestoredScroll) return@LaunchedEffect
+        snapshotFlow {
+            Triple(
+                wordsListState.firstVisibleItemIndex,
+                wordsListState.firstVisibleItemScrollOffset,
+                wordsListState.layoutInfo.visibleItemsInfo.isNotEmpty()
+            )
+        }.collect { (index, offset, hasVisibleItems) ->
+            val items = currentItemsState.value
+            if (hasVisibleItems && !isSearchingState.value && items.isNotEmpty()) {
+                val anchorKeys = items
+                    .drop(index.coerceIn(0, items.lastIndex))
+                    .take(5)
+                    .map { "${it.vocabulary.chinese}_${it.vocabulary.pinyin}" }
+                viewModel.updateScrollPosition(index, offset, anchorKeys)
+            }
+        }
     }
 
     LifecycleResumeEffect(viewModel) {

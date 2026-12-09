@@ -45,6 +45,55 @@ class DictionaryViewModel(
     private var rawSearchResults: List<Vocabulary> = emptyList()
     private var currentStudyRecords: Map<String, com.matthieu.zi_app.LeitnerState> = emptyMap()
 
+    var savedScrollIndex: Int = 0
+        private set
+    var savedScrollOffset: Int = 0
+        private set
+    private var savedAnchorKeys: List<String> = emptyList()
+
+    fun updateScrollPosition(index: Int, offset: Int, visibleKeys: List<String>) {
+        savedScrollIndex = index.coerceAtLeast(0)
+        savedScrollOffset = offset.coerceAtLeast(0)
+        if (visibleKeys.isNotEmpty()) {
+            savedAnchorKeys = visibleKeys
+        }
+    }
+
+    fun resetScrollPosition() {
+        savedScrollIndex = 0
+        savedScrollOffset = 0
+        savedAnchorKeys = emptyList()
+    }
+
+    fun resolveRestoredScrollPosition(items: List<DictionaryWordItem>): Pair<Int, Int> {
+        if (items.isEmpty()) return 0 to 0
+        if (savedScrollIndex == 0 && savedScrollOffset == 0 && savedAnchorKeys.isEmpty()) {
+            return 0 to 0
+        }
+
+        if (savedAnchorKeys.isNotEmpty()) {
+            val keyToIndex = HashMap<String, Int>(items.size)
+            items.forEachIndexed { idx, item ->
+                keyToIndex["${item.vocabulary.chinese}_${item.vocabulary.pinyin}"] = idx
+            }
+
+            val topAnchor = savedAnchorKeys.first()
+            val exactIndex = keyToIndex[topAnchor]
+            if (exactIndex != null) {
+                return exactIndex to savedScrollOffset
+            }
+
+            for (neighborKey in savedAnchorKeys.drop(1)) {
+                val neighborIndex = keyToIndex[neighborKey]
+                if (neighborIndex != null) {
+                    return neighborIndex to 0
+                }
+            }
+        }
+
+        return savedScrollIndex.coerceIn(0, items.lastIndex) to savedScrollOffset
+    }
+
     init {
         loadHskStats()
         viewModelScope.launch {
@@ -61,6 +110,7 @@ class DictionaryViewModel(
 
     fun selectHskLevel(level: Int?) {
         val newLevel = if (_uiState.value.selectedHskLevel == level) null else level
+        resetScrollPosition()
         _uiState.update { it.copy(selectedHskLevel = newLevel) }
         val currentQuery = _uiState.value.query.trim()
         if (currentQuery.isNotEmpty()) {
@@ -73,6 +123,9 @@ class DictionaryViewModel(
     }
 
     fun selectStudyFilter(filter: DictionaryStudyFilter) {
+        if (_uiState.value.selectedStudyFilter != filter) {
+            resetScrollPosition()
+        }
         _uiState.update { it.copy(selectedStudyFilter = filter) }
         val currentQuery = _uiState.value.query.trim()
         val currentHsk = _uiState.value.selectedHskLevel
@@ -83,10 +136,12 @@ class DictionaryViewModel(
         }
     }
 
-    private fun loadHskWords(level: Int) {
+    private fun loadHskWords(level: Int, showLoading: Boolean = true) {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true) }
+            if (showLoading) {
+                _uiState.update { it.copy(isSearching = true) }
+            }
             try {
                 val (rawVocab, words) = withContext(Dispatchers.IO) {
                     val raw = dictionaryRepository.getVocabularyForHskLevel(level)
@@ -215,6 +270,7 @@ class DictionaryViewModel(
 
     fun refreshSuggestion() {
         suggestionJob?.cancel()
+        resetScrollPosition()
         val nextDiceFace = rollDiceFace(random)
         suggestionJob = viewModelScope.launch {
             try {
@@ -259,6 +315,9 @@ class DictionaryViewModel(
 
     fun onSearchQueryChanged(newQuery: String) {
         suggestionJob?.cancel()
+        if (newQuery != _uiState.value.query) {
+            resetScrollPosition()
+        }
         val isSuggested = newQuery == _uiState.value.suggestedWord && _uiState.value.suggestedWord != null
         _uiState.update {
             it.copy(
@@ -270,7 +329,7 @@ class DictionaryViewModel(
         executeSearch(newQuery, skipDebounce = false)
     }
 
-    private fun executeSearch(searchQuery: String, skipDebounce: Boolean) {
+    private fun executeSearch(searchQuery: String, skipDebounce: Boolean, showLoading: Boolean = true) {
         searchJob?.cancel()
 
         val trimmed = searchQuery.trim()
@@ -279,7 +338,7 @@ class DictionaryViewModel(
 
         if (trimmed.isEmpty()) {
             if (hskFilter != null) {
-                loadHskWords(hskFilter)
+                loadHskWords(hskFilter, showLoading = showLoading)
             } else {
                 _uiState.update { it.copy(items = emptyList(), results = emptyList(), isSearching = false) }
             }
@@ -290,7 +349,9 @@ class DictionaryViewModel(
             if (!skipDebounce && debounceMillis > 0) {
                 delay(debounceMillis)
             }
-            _uiState.update { it.copy(isSearching = true) }
+            if (showLoading) {
+                _uiState.update { it.copy(isSearching = true) }
+            }
             try {
                 val (rawResults, searchItems) = withContext(Dispatchers.IO) {
                     val searchResults = dictionaryRepository.search(trimmed, limit = 80)
@@ -350,10 +411,11 @@ class DictionaryViewModel(
             }
             val currentQuery = _uiState.value.query.trim()
             val currentHsk = _uiState.value.selectedHskLevel
+            val showLoading = _uiState.value.items.isEmpty()
             if (currentQuery.isNotEmpty()) {
-                executeSearch(currentQuery, skipDebounce = true)
+                executeSearch(currentQuery, skipDebounce = true, showLoading = showLoading)
             } else if (currentHsk != null) {
-                loadHskWords(currentHsk)
+                loadHskWords(currentHsk, showLoading = showLoading)
             }
         }
     }
@@ -486,6 +548,7 @@ class DictionaryViewModel(
     fun selectCharacterFromConstituent(char: String) {
         clearSelection()
         suggestionJob?.cancel()
+        resetScrollPosition()
         val isSuggested = char == _uiState.value.suggestedWord && _uiState.value.suggestedWord != null
         _uiState.update {
             it.copy(
