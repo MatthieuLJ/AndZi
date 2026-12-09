@@ -1,7 +1,10 @@
 package com.matthieu.zi_app.ui.dictionary
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,7 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,20 +56,35 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -70,6 +92,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.ui.theme.AndZiThemeCustom
 import com.matthieu.zi_app.ui.theme.buildPinyinToneAnnotatedString
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +103,14 @@ fun DictionaryScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val wordsListState = rememberLazyListState()
+    val isWordsListScrollable by remember {
+        derivedStateOf { wordsListState.canScrollForward || wordsListState.canScrollBackward }
+    }
+
+    LaunchedEffect(uiState.query, uiState.selectedHskLevel, uiState.selectedStudyFilter) {
+        wordsListState.scrollToItem(0)
+    }
 
     LifecycleResumeEffect(viewModel) {
         viewModel.refresh()
@@ -362,18 +393,36 @@ fun DictionaryScreen(
 
                 else -> {
                     // Words List
-                    LazyColumn(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .weight(1f)
                     ) {
-                        items(uiState.items, key = { "${it.vocabulary.chinese}_${it.vocabulary.pinyin}" }) { item ->
-                            DictionaryWordItemCard(
-                                item = item,
-                                onClick = { onNavigateToWord(item.vocabulary.chinese, item.vocabulary.pinyin) },
-                                onToggleStudy = { viewModel.quickToggleStudy(item) }
+                        LazyColumn(
+                            state = wordsListState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(end = if (isWordsListScrollable) 12.dp else 0.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(uiState.items, key = { "${it.vocabulary.chinese}_${it.vocabulary.pinyin}" }) { item ->
+                                DictionaryWordItemCard(
+                                    item = item,
+                                    onClick = { onNavigateToWord(item.vocabulary.chinese, item.vocabulary.pinyin) },
+                                    onToggleStudy = { viewModel.quickToggleStudy(item) }
+                                )
+                            }
+                        }
+
+                        if (isWordsListScrollable) {
+                            VerticalLazyScrollbar(
+                                listState = wordsListState,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 4.dp)
+                                    .testTag("dictionary_vocab_scrollbar")
                             )
                         }
                     }
@@ -896,6 +945,175 @@ fun HskLevelOverviewCard(
                 )
             }
         }
+    }
+}
+
+private data class ScrollbarMetrics(
+    val scrollFraction: Float,
+    val thumbFraction: Float,
+    val totalScrollRange: Float,
+    val itemPitch: Float,
+    val totalItemsCount: Int
+)
+
+private fun computeScrollbarMetrics(layoutInfo: LazyListLayoutInfo): ScrollbarMetrics? {
+    val visibleItems = layoutInfo.visibleItemsInfo
+    val totalItems = layoutInfo.totalItemsCount
+    val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat()
+    if (visibleItems.isEmpty() || totalItems <= 0 || viewportHeight <= 0f) return null
+
+    val spacing = layoutInfo.mainAxisItemSpacing.toFloat()
+    val avgItemSize = visibleItems.sumOf { it.size }.toFloat() / visibleItems.size
+    val itemPitch = (avgItemSize + spacing).coerceAtLeast(1f)
+
+    val firstItem = visibleItems.first()
+    val estimatedScrollOffset = (
+        firstItem.index * itemPitch +
+            (layoutInfo.viewportStartOffset - firstItem.offset).toFloat()
+    ).coerceAtLeast(0f)
+
+    val lastItem = visibleItems.last()
+    val remainingItemsBelow = (totalItems - 1 - lastItem.index).coerceAtLeast(0)
+    val bottomItemOverflow = (
+        lastItem.offset + lastItem.size + layoutInfo.afterContentPadding - layoutInfo.viewportEndOffset
+    ).coerceAtLeast(0).toFloat()
+    val estimatedRemainingScroll = (remainingItemsBelow * itemPitch + bottomItemOverflow).coerceAtLeast(0f)
+
+    val totalScrollRange = estimatedScrollOffset + estimatedRemainingScroll
+    if (totalScrollRange <= 0.5f) return null
+
+    val scrollFraction = (estimatedScrollOffset / totalScrollRange).coerceIn(0f, 1f)
+    val thumbFraction = (viewportHeight / (viewportHeight + totalScrollRange)).coerceIn(0.05f, 1f)
+
+    return ScrollbarMetrics(
+        scrollFraction = scrollFraction,
+        thumbFraction = thumbFraction,
+        totalScrollRange = totalScrollRange,
+        itemPitch = itemPitch,
+        totalItemsCount = totalItems
+    )
+}
+
+@Composable
+fun VerticalLazyScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+    thumbWidth: Dp = 5.dp,
+    touchTargetWidth: Dp = 12.dp,
+    minThumbHeight: Dp = 36.dp,
+    thumbColor: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
+) {
+    val metrics by remember(listState) {
+        derivedStateOf {
+            if (!listState.canScrollForward && !listState.canScrollBackward) {
+                null
+            } else {
+                computeScrollbarMetrics(listState.layoutInfo)
+            }
+        }
+    }
+    val activeMetrics = metrics ?: return
+
+    val density = LocalDensity.current
+    val minThumbPx = with(density) { minThumbHeight.toPx() }
+    var trackHeightPx by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val isActive = listState.isScrollInProgress || isDragging
+    val thumbAlpha by animateFloatAsState(
+        targetValue = if (isActive) 0.85f else 0.45f,
+        label = "scrollbarThumbAlpha"
+    )
+
+    val currentMetricsState = rememberUpdatedState(activeMetrics)
+    val currentTrackHeightState = rememberUpdatedState(trackHeightPx)
+
+    Canvas(
+        modifier = modifier
+            .width(touchTargetWidth)
+            .semantics {
+                stateDescription = "${(activeMetrics.scrollFraction * 100).toInt()}%"
+            }
+            .onSizeChanged { trackHeightPx = it.height.toFloat() }
+            .pointerInput(listState) {
+                var grabOffsetInThumb = 0f
+                var pointerY = 0f
+
+                fun scrollToPointer() {
+                    val m = currentMetricsState.value
+                    val tHeight = currentTrackHeightState.value
+                    if (tHeight <= 0f) return
+                    val clampedMin = minThumbPx.coerceAtMost(tHeight * 0.5f)
+                    val thHeight = (tHeight * m.thumbFraction).coerceIn(clampedMin, tHeight)
+                    val maxTop = (tHeight - thHeight).coerceAtLeast(1f)
+                    val targetFraction = ((pointerY - grabOffsetInThumb) / maxTop).coerceIn(0f, 1f)
+                    val targetPixel = targetFraction * m.totalScrollRange
+                    val targetIndex = (targetPixel / m.itemPitch)
+                        .toInt()
+                        .coerceIn(0, (m.totalItemsCount - 1).coerceAtLeast(0))
+                    val targetOffset = (targetPixel - targetIndex * m.itemPitch)
+                        .toInt()
+                        .coerceAtLeast(0)
+                    coroutineScope.launch {
+                        listState.scrollToItem(targetIndex, targetOffset)
+                    }
+                }
+
+                detectVerticalDragGestures(
+                    onDragStart = { startOffset ->
+                        isDragging = true
+                        pointerY = startOffset.y
+                        val m = currentMetricsState.value
+                        val tHeight = currentTrackHeightState.value
+                        if (tHeight > 0f) {
+                            val clampedMin = minThumbPx.coerceAtMost(tHeight * 0.5f)
+                            val thHeight = (tHeight * m.thumbFraction).coerceIn(clampedMin, tHeight)
+                            val maxTop = (tHeight - thHeight).coerceAtLeast(0f)
+                            val curTop = maxTop * m.scrollFraction
+                            if (startOffset.y in curTop..(curTop + thHeight)) {
+                                grabOffsetInThumb = startOffset.y - curTop
+                            } else {
+                                grabOffsetInThumb = thHeight / 2f
+                                scrollToPointer()
+                            }
+                        }
+                    },
+                    onDragEnd = { isDragging = false },
+                    onDragCancel = { isDragging = false },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        pointerY += dragAmount
+                        scrollToPointer()
+                    }
+                )
+            }
+    ) {
+        val barWidthPx = thumbWidth.toPx().coerceAtMost(size.width)
+        val barLeft = size.width - barWidthPx
+        val cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
+
+        // Track
+        drawRoundRect(
+            color = trackColor,
+            topLeft = Offset(barLeft, 0f),
+            size = Size(barWidthPx, size.height),
+            cornerRadius = cornerRadius
+        )
+
+        // Thumb
+        val clampedMin = minThumbPx.coerceAtMost(size.height * 0.5f)
+        val thumbHeightPx = (size.height * activeMetrics.thumbFraction).coerceIn(clampedMin, size.height)
+        val maxThumbTopPx = (size.height - thumbHeightPx).coerceAtLeast(0f)
+        val thumbTopPx = maxThumbTopPx * activeMetrics.scrollFraction
+
+        drawRoundRect(
+            color = thumbColor.copy(alpha = thumbAlpha),
+            topLeft = Offset(barLeft, thumbTopPx),
+            size = Size(barWidthPx, thumbHeightPx),
+            cornerRadius = cornerRadius
+        )
     }
 }
 

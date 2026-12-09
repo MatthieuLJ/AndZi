@@ -1,12 +1,15 @@
 package com.matthieu.zi_app.ui
 
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import com.matthieu.zi_app.ComposeTestActivity
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.ui.dictionary.DictionaryResultCard
@@ -399,5 +402,92 @@ class DictionaryScreenTest {
         org.junit.Assert.assertNotNull(clickedComponent)
         org.junit.Assert.assertEquals("氵", clickedComponent?.glyph)
         org.junit.Assert.assertEquals("水", clickedComponent?.baseRadical)
+    }
+
+    @Test
+    fun testDictionaryScreen_scrollbarHiddenWhenShortAndShownWhenScrollable() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dictDb = com.matthieu.zi_app.data.local.AndZiDatabase.createInMemory(context)
+        val userDb = com.matthieu.zi_app.data.local.AndZiDatabase.createInMemory(context)
+        val dictRepo = com.matthieu.zi_app.data.repository.VocabularyRepository(dictDb.vocabularyDao())
+        val userVocRepo = com.matthieu.zi_app.data.repository.VocabularyRepository(userDb.vocabularyDao())
+        val studyRepo = com.matthieu.zi_app.data.repository.StudyRepository(userDb.leitnerDao())
+
+        kotlinx.coroutines.runBlocking {
+            // HSK 1: only 2 words (short list, fits without scrolling)
+            val shortWords = listOf(
+                Vocabulary("你", "ni3", arrayListOf("you")),
+                Vocabulary("好", "hao3", arrayListOf("good"))
+            )
+            shortWords.forEach { dictRepo.addVocabulary(it) }
+            dictRepo.insertHskVocab(
+                shortWords.mapIndexed { idx, w ->
+                    com.matthieu.zi_app.data.local.entity.HskVocabEntity(w.chinese, hskLevel = 1, freqRank = idx + 1, isChar = 1)
+                }
+            )
+
+            // HSK 2: 25 words (long list, requires vertical scrolling)
+            val hsk2Entities = mutableListOf<com.matthieu.zi_app.data.local.entity.HskVocabEntity>()
+            for (i in 1..25) {
+                val hanzi = (0x4E00 + i).toChar().toString()
+                dictRepo.addVocabulary(Vocabulary(hanzi, "zi4", arrayListOf("word $i")))
+                hsk2Entities.add(
+                    com.matthieu.zi_app.data.local.entity.HskVocabEntity(hanzi, hskLevel = 2, freqRank = 100 + i, isChar = 1)
+                )
+            }
+            dictRepo.insertHskVocab(hsk2Entities)
+        }
+
+        val viewModel = com.matthieu.zi_app.ui.dictionary.DictionaryViewModel(
+            dictRepo,
+            userVocRepo,
+            studyRepo,
+            debounceMillis = 0L,
+            initialHskLevel = 1
+        )
+
+        composeTestRule.setContent {
+            AndZiTheme {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier.size(width = 400.dp, height = 700.dp)
+                ) {
+                    com.matthieu.zi_app.ui.dictionary.DictionaryScreen(viewModel = viewModel)
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(3000) {
+            !viewModel.uiState.value.isSearching && viewModel.uiState.value.items.size == 2
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Short vocabulary list (2 items in 700dp screen) -> scrollbar must NOT exist
+        composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("dictionary_vocab_scrollbar")).assertDoesNotExist()
+
+        // 2. Switch to HSK 2 (25 items in 700dp screen) -> scrollbar MUST appear at 0%
+        viewModel.selectHskLevel(2)
+        composeTestRule.waitUntil(3000) {
+            !viewModel.uiState.value.isSearching && viewModel.uiState.value.items.size == 25
+        }
+        composeTestRule.waitForIdle()
+
+        val scrollbarNode = composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("dictionary_vocab_scrollbar"))
+        scrollbarNode.assertExists()
+        val topState = scrollbarNode.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        org.junit.Assert.assertEquals("0%", topState)
+
+        // 3. Scroll down to the last word -> scrollbar remains visible and updates progress to 100%
+        composeTestRule.onNode(androidx.compose.ui.test.hasScrollToIndexAction())
+            .performScrollToIndex(24)
+        composeTestRule.waitForIdle()
+
+        val bottomState = composeTestRule.onNode(androidx.compose.ui.test.hasTestTag("dictionary_vocab_scrollbar"))
+            .assertExists()
+            .fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        org.junit.Assert.assertEquals("100%", bottomState)
+
+        dictDb.close()
+        userDb.close()
     }
 }
