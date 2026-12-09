@@ -237,7 +237,7 @@ class DictionaryViewModelTest {
     }
 
     @Test
-    fun testInitialWordSuggestionLoadsAndExecutesSearch() = runBlocking {
+    fun testInitialStateHasEmptyQueryAndNoAutoSuggestion() = runBlocking {
         dictRepo.insertHskVocab(
             listOf(
                 com.matthieu.zi_app.data.local.entity.HskVocabEntity("你", hskLevel = 1, freqRank = 1, isChar = 1)
@@ -247,16 +247,40 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        val state = withTimeout(3000) {
-            viewModel.uiState.filter { it.isAutoSuggested && it.query.isNotEmpty() && !it.isSearching && it.results.isNotEmpty() }.first()
+        val state = viewModel.uiState.value
+        assertEquals("", state.query)
+        assertNull(state.suggestedWord)
+        assertFalse(state.isAutoSuggested)
+        assertNull(state.suggestionReason)
+        assertTrue(state.results.isEmpty())
+        assertTrue(state.diceFace in com.matthieu.zi_app.ui.dictionary.VALID_DICE_FACES)
+        org.junit.Assert.assertNotEquals(4, state.diceFace)
+    }
+
+    @Test
+    fun testDiceFaceRandomizesOnOpenAndNeverShowsFour() = runBlocking {
+        val rng = kotlin.random.Random(12345)
+        val viewModel = DictionaryViewModel(
+            dictRepo,
+            userVocRepo,
+            studyRepo,
+            debounceMillis = 0L,
+            random = rng
+        )
+
+        val observedFaces = mutableSetOf<Int>()
+        observedFaces.add(viewModel.uiState.value.diceFace)
+
+        repeat(200) {
+            viewModel.refresh()
+            val face = viewModel.uiState.value.diceFace
+            org.junit.Assert.assertNotEquals("Dice face must never be 4", 4, face)
+            assertTrue(face in com.matthieu.zi_app.ui.dictionary.VALID_DICE_FACES)
+            observedFaces.add(face)
         }
 
-        assertEquals("你", state.query)
-        assertEquals("你", state.suggestedWord)
-        assertTrue(state.isAutoSuggested)
-        assertNotNull(state.suggestionReason)
-        assertEquals(1, state.results.size)
-        assertEquals("你", state.results[0].chinese)
+        // All valid faces {1, 2, 3, 5, 6} should be reachable across opens
+        assertEquals(setOf(1, 2, 3, 5, 6), observedFaces)
     }
 
     @Test
@@ -272,12 +296,11 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        // Wait for initial suggestion
-        withTimeout(3000) {
-            viewModel.uiState.filter { it.isAutoSuggested && it.query.isNotEmpty() }.first()
-        }
+        // Initially empty
+        assertEquals("", viewModel.uiState.value.query)
+        assertFalse(viewModel.uiState.value.isAutoSuggested)
 
-        // Trigger refresh and wait for suggested query and search to complete
+        // Clicking dice triggers suggestion and executes search
         viewModel.refreshSuggestion()
 
         val refreshedState = withTimeout(3000) {
@@ -287,6 +310,7 @@ class DictionaryViewModelTest {
         assertTrue(refreshedState.query in listOf("你", "好"))
         assertTrue(refreshedState.isAutoSuggested)
         assertNotNull(refreshedState.suggestionReason)
+        org.junit.Assert.assertNotEquals(4, refreshedState.diceFace)
     }
 
     @Test
@@ -304,13 +328,14 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        // 1. Initial suggestion
+        // 1. First dice click -> suggests first word
+        viewModel.refreshSuggestion()
         val s1 = withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested && it.query.isNotEmpty() && !it.isSearching }.first()
         }
         val firstWord = s1.query
 
-        // 2. First refresh -> must be different from firstWord
+        // 2. Second dice click -> must be different from firstWord
         viewModel.refreshSuggestion()
         val s2 = withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested && it.query != firstWord && !it.isSearching }.first()
@@ -318,7 +343,7 @@ class DictionaryViewModelTest {
         val secondWord = s2.query
         assertTrue(secondWord != firstWord)
 
-        // 3. Second refresh -> must be different from both firstWord and secondWord
+        // 3. Third dice click -> must be different from both firstWord and secondWord
         viewModel.refreshSuggestion()
         val s3 = withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested && it.query != firstWord && it.query != secondWord && !it.isSearching }.first()
@@ -339,7 +364,8 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        // Wait for initial suggestion
+        // Trigger suggestion via dice
+        viewModel.refreshSuggestion()
         withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested }.first()
         }

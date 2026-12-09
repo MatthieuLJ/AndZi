@@ -154,7 +154,7 @@ class DictionaryScreenTest {
     }
 
     @Test
-    fun testDictionaryScreen_showsSuggestionBannerAndShuffleButton() {
+    fun testDictionaryScreen_startsEmptyAndSuggestsOnlyWhenDiceClicked() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val dictDb = com.matthieu.zi_app.data.local.AndZiDatabase.createInMemory(context)
         val userDb = com.matthieu.zi_app.data.local.AndZiDatabase.createInMemory(context)
@@ -171,21 +171,77 @@ class DictionaryScreenTest {
             dictRepo.addVocabulary(Vocabulary("学生", "xue2sheng1", arrayListOf("student")))
         }
 
-        val viewModel = com.matthieu.zi_app.ui.dictionary.DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
+        val viewModel = com.matthieu.zi_app.ui.dictionary.DictionaryViewModel(
+            dictRepo,
+            userVocRepo,
+            studyRepo,
+            debounceMillis = 0L,
+            random = kotlin.random.Random(7)
+        )
+
+        val showScreen = androidx.compose.runtime.mutableStateOf(true)
 
         composeTestRule.setContent {
             AndZiTheme {
-                com.matthieu.zi_app.ui.dictionary.DictionaryScreen(viewModel = viewModel)
+                if (showScreen.value) {
+                    com.matthieu.zi_app.ui.dictionary.DictionaryScreen(viewModel = viewModel)
+                }
             }
-        }
-
-        composeTestRule.waitUntil(3000) {
-            viewModel.uiState.value.isAutoSuggested && viewModel.uiState.value.suggestedWord != null
         }
         composeTestRule.waitForIdle()
 
+        // 1. Initially search bar is empty: no suggestion banner, HSK Curriculum view is visible
+        org.junit.Assert.assertEquals("", viewModel.uiState.value.query)
+        org.junit.Assert.assertFalse(viewModel.uiState.value.isAutoSuggested)
+        composeTestRule.onNodeWithText("Search Hanzi, Pinyin (ni3hao3), or English...").assertExists()
+        composeTestRule.onNodeWithText("HSK Curriculum").assertExists()
+        composeTestRule.onNodeWithText("✨ Suggested for you").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Clear").assertDoesNotExist()
+
+        // Dice face is valid and never 4
+        val initialFace = viewModel.uiState.value.diceFace
+        assertTrue(initialFace in com.matthieu.zi_app.ui.dictionary.VALID_DICE_FACES)
+        org.junit.Assert.assertNotEquals(4, initialFace)
+
+        val diceButton = composeTestRule.onNodeWithContentDescription("Suggest another word")
+            .assertExists()
+            .assertHasClickAction()
+        val stateDesc = diceButton.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        org.junit.Assert.assertEquals("Dice face $initialFace", stateDesc)
+
+        // 2. Reopening the screen multiple times rolls random faces and never 4
+        val facesAcrossOpens = mutableSetOf(initialFace)
+        repeat(25) {
+            composeTestRule.runOnIdle { showScreen.value = false }
+            composeTestRule.waitForIdle()
+            composeTestRule.runOnIdle { showScreen.value = true }
+            composeTestRule.waitForIdle()
+
+            val face = viewModel.uiState.value.diceFace
+            org.junit.Assert.assertNotEquals(4, face)
+            assertTrue(face in com.matthieu.zi_app.ui.dictionary.VALID_DICE_FACES)
+            facesAcrossOpens.add(face)
+        }
+        assertTrue("Dice should show multiple random faces across page opens", facesAcrossOpens.size > 1)
+
+        // Still empty before clicking the dice!
+        org.junit.Assert.assertEquals("", viewModel.uiState.value.query)
+        composeTestRule.onNodeWithText("✨ Suggested for you").assertDoesNotExist()
+
+        // 3. Clicking the dice suggests a word
+        composeTestRule.onNodeWithContentDescription("Suggest another word").performClick()
+
+        composeTestRule.waitUntil(3000) {
+            viewModel.uiState.value.isAutoSuggested && viewModel.uiState.value.suggestedWord != null && !viewModel.uiState.value.isSearching
+        }
+        composeTestRule.waitForIdle()
+
+        org.junit.Assert.assertEquals("学生", viewModel.uiState.value.query)
         composeTestRule.onNodeWithText("✨ Suggested for you").assertExists()
-        composeTestRule.onNodeWithContentDescription("Suggest another word").assertExists().assertHasClickAction()
+        composeTestRule.onNodeWithText("student").assertExists()
+
+        // Defensive check: diceFaceImageVector never returns DiceFace4
+        org.junit.Assert.assertNotEquals("DiceFace4", com.matthieu.zi_app.ui.dictionary.diceFaceImageVector(4).name)
 
         dictDb.close()
         userDb.close()

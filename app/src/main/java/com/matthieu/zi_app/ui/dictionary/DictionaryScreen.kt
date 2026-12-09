@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
@@ -54,7 +53,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -110,9 +116,14 @@ fun DictionaryScreen(
                 },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { viewModel.refreshSuggestion() }) {
+                        IconButton(
+                            onClick = { viewModel.refreshSuggestion() },
+                            modifier = Modifier.semantics {
+                                stateDescription = "Dice face ${uiState.diceFace}"
+                            }
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.Casino,
+                                imageVector = diceFaceImageVector(uiState.diceFace),
                                 contentDescription = "Suggest another word",
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -262,7 +273,7 @@ fun DictionaryScreen(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Icon(
-                            imageVector = Icons.Default.Casino,
+                            imageVector = diceFaceImageVector(uiState.diceFace),
                             contentDescription = "Suggest another",
                             tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                             modifier = Modifier.size(16.dp)
@@ -886,4 +897,80 @@ fun HskLevelOverviewCard(
             }
         }
     }
+}
+
+private val diceFaceVectors: Map<Int, ImageVector> by lazy {
+    VALID_DICE_FACES.associateWith { face -> buildDiceFaceVector(face) }
+}
+
+fun diceFaceImageVector(face: Int): ImageVector {
+    val validFace = if (face in VALID_DICE_FACES) face else 5
+    return diceFaceVectors.getValue(validFace)
+}
+
+private fun buildDiceFaceVector(face: Int): ImageVector {
+    val pips: List<Pair<Float, Float>> = when (face) {
+        1 -> listOf(12f to 12f)
+        2 -> listOf(7.5f to 16.5f, 16.5f to 7.5f)
+        3 -> listOf(7.5f to 16.5f, 12f to 12f, 16.5f to 7.5f)
+        5 -> listOf(7.5f to 7.5f, 7.5f to 16.5f, 12f to 12f, 16.5f to 7.5f, 16.5f to 16.5f)
+        6 -> listOf(
+            7.5f to 7.5f,
+            7.5f to 12f,
+            7.5f to 16.5f,
+            16.5f to 7.5f,
+            16.5f to 12f,
+            16.5f to 16.5f
+        )
+        else -> listOf(7.5f to 7.5f, 7.5f to 16.5f, 12f to 12f, 16.5f to 7.5f, 16.5f to 16.5f)
+    }
+    val pipRadius = if (face == 1) 1.8f else 1.5f
+
+    return ImageVector.Builder(
+        name = "DiceFace$face",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.EvenOdd
+        ) {
+            // Outer rounded square matching Material Design 24dp icon grid (3..21, corner radius 2)
+            moveTo(19f, 3f)
+            horizontalLineTo(5f)
+            curveTo(3.9f, 3f, 3f, 3.9f, 3f, 5f)
+            verticalLineToRelative(14f)
+            curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+            horizontalLineToRelative(14f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
+            verticalLineTo(5f)
+            curveTo(21f, 3.9f, 20.1f, 3f, 19f, 3f)
+            close()
+
+            for ((cx, cy) in pips) {
+                moveTo(cx - pipRadius, cy)
+                arcToRelative(
+                    a = pipRadius,
+                    b = pipRadius,
+                    theta = 0f,
+                    isMoreThanHalf = true,
+                    isPositiveArc = true,
+                    dx1 = 2f * pipRadius,
+                    dy1 = 0f
+                )
+                arcToRelative(
+                    a = pipRadius,
+                    b = pipRadius,
+                    theta = 0f,
+                    isMoreThanHalf = true,
+                    isPositiveArc = true,
+                    dx1 = -2f * pipRadius,
+                    dy1 = 0f
+                )
+                close()
+            }
+        }
+    }.build()
 }

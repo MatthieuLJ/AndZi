@@ -21,6 +21,12 @@ data class DictionaryWordItem(
     val leitnerBox: Int? = null
 )
 
+val VALID_DICE_FACES: List<Int> = listOf(1, 2, 3, 5, 6)
+
+fun rollDiceFace(random: kotlin.random.Random = kotlin.random.Random.Default): Int {
+    return VALID_DICE_FACES.random(random)
+}
+
 data class DictionaryUiState(
     val query: String = "",
     val results: List<Vocabulary> = emptyList(),
@@ -40,5 +46,6 @@ data class DictionaryUiState(
     val suggestedWord: String? = null,
     val suggestionReason: String? = null,
     val isAutoSuggested: Boolean = false,
+    val diceFace: Int = 5,
     val hskLevelStats: Map<Int, HskLevelProgress> = emptyMap()
 )

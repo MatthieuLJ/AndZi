@@ -26,10 +26,16 @@ class DictionaryViewModel(
     private val studyRepository: StudyRepository,
     private val wordRecommendationEngine: WordRecommendationEngine = WordRecommendationEngine(dictionaryRepository),
     private val debounceMillis: Long = 150L,
-    initialHskLevel: Int? = null
+    initialHskLevel: Int? = null,
+    private val random: kotlin.random.Random = kotlin.random.Random.Default
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(DictionaryUiState(selectedHskLevel = initialHskLevel))
+    private val _uiState = MutableStateFlow(
+        DictionaryUiState(
+            selectedHskLevel = initialHskLevel,
+            diceFace = rollDiceFace(random)
+        )
+    )
     val uiState: StateFlow<DictionaryUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
@@ -50,8 +56,6 @@ class DictionaryViewModel(
         }
         if (initialHskLevel != null) {
             loadHskWords(initialHskLevel)
-        } else {
-            loadInitialSuggestion()
         }
     }
 
@@ -205,48 +209,13 @@ class DictionaryViewModel(
         }
     }
 
-    fun loadInitialSuggestion() {
-        suggestionJob?.cancel()
-        suggestionJob = viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val knownChars = localVocabularyRepository.getAllDistinctHanzi().toSet()
-                    val deckRecords = studyRepository.getAllRecords().map { it.hanzi }.toSet()
-                    val allUserVoc = localVocabularyRepository.getAllVocabulary().map { it.chinese }.toSet()
-                    val deckWords = deckRecords + allUserVoc
-                    val excluded = (recentSuggestions + listOfNotNull(_uiState.value.suggestedWord)).toSet()
-
-                    val recommendation = wordRecommendationEngine.recommendNextWord(
-                        knownCharacters = knownChars,
-                        deckWords = deckWords,
-                        excludedWords = excluded
-                    )
-                    recentSuggestions.addLast(recommendation.word)
-                    while (recentSuggestions.size > 25) {
-                        recentSuggestions.removeFirst()
-                    }
-
-                    _uiState.update {
-                        it.copy(
-                            query = recommendation.word,
-                            suggestedWord = recommendation.word,
-                            suggestionReason = recommendation.reason.formatDisplay(),
-                            isAutoSuggested = true
-                        )
-                    }
-                }
-                executeSearch(_uiState.value.query, skipDebounce = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Fallback to "你" if recommendation fails
-                onSearchQueryChanged("你")
-            }
-        }
+    fun randomizeDiceFace() {
+        _uiState.update { it.copy(diceFace = rollDiceFace(random)) }
     }
 
     fun refreshSuggestion() {
         suggestionJob?.cancel()
+        val nextDiceFace = rollDiceFace(random)
         suggestionJob = viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -259,7 +228,8 @@ class DictionaryViewModel(
                     val recommendation = wordRecommendationEngine.recommendNextWord(
                         knownCharacters = knownChars,
                         deckWords = deckWords,
-                        excludedWords = excluded
+                        excludedWords = excluded,
+                        random = random
                     )
                     recentSuggestions.addLast(recommendation.word)
                     while (recentSuggestions.size > 25) {
@@ -271,7 +241,10 @@ class DictionaryViewModel(
                             query = recommendation.word,
                             suggestedWord = recommendation.word,
                             suggestionReason = recommendation.reason.formatDisplay(),
-                            isAutoSuggested = true
+                            isAutoSuggested = true,
+                            selectedHskLevel = null,
+                            selectedStudyFilter = DictionaryStudyFilter.ALL,
+                            diceFace = nextDiceFace
                         )
                     }
                 }
@@ -279,7 +252,7 @@ class DictionaryViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Keep current state if refresh fails
+                _uiState.update { it.copy(diceFace = nextDiceFace) }
             }
         }
     }
@@ -368,6 +341,7 @@ class DictionaryViewModel(
     }
 
     fun refresh() {
+        randomizeDiceFace()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val records = studyRepository.getAllRecords()
