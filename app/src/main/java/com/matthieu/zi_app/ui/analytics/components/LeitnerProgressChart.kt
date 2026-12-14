@@ -358,21 +358,6 @@ fun LeitnerProgressChart(
                 }
             }
 
-            if (canDrag) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "← Drag horizontally to explore history →",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onSurfaceVariant.copy(alpha = 0.65f)
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(8.dp))
 
             // Chart Legend: display boxes from Box 0 up to displayMaxBox (matching top-to-bottom graph order)
