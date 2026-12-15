@@ -90,11 +90,12 @@ fun buildPinyinToneAnnotatedString(
     val clean = pinyinString.trim()
     if (clean.isEmpty()) return AnnotatedString("")
 
-    val chunks = clean.split(" ")
+    val regex = Regex("([a-zA-ZāōēīūǖáóéíúǘǎǒěǐǔǚàòèìùǜüÜ'0-5]+|[^a-zA-ZāōēīūǖáóéíúǘǎǒěǐǔǚàòèìùǜüÜ'0-5]+)")
+    val matches = regex.findAll(clean)
     return buildAnnotatedString {
-        chunks.forEachIndexed { chunkIndex, chunk ->
-            if (chunkIndex > 0) append(" ")
-            val pinyins = PinyinParser.parse_string_to_pinyin(chunk)
+        for (match in matches) {
+            val token = match.value
+            val pinyins = PinyinParser.parse_string_to_pinyin(token)
             if (!pinyins.isNullOrEmpty()) {
                 pinyins.forEach { p ->
                     withStyle(SpanStyle(color = toneColors.colorForTone(p.tone))) {
@@ -102,8 +103,26 @@ fun buildPinyinToneAnnotatedString(
                     }
                 }
             } else {
-                append(PinyinParser.convert_to_pretty_version(chunk))
+                append(PinyinParser.convert_to_pretty_version(token))
             }
         }
     }
+}
+
+// --- Leitner Mastery Box Colors (Box 0 to Box 9) ---
+val LeitnerBoxColors = listOf(
+    Color(0xFFE91E63), // Box 0: Vivid Red / Magenta
+    Color(0xFFE57373), // Box 1: Coral / Light Red
+    Color(0xFFFFB74D), // Box 2: Orange
+    Color(0xFFFFD54F), // Box 3: Amber / Yellow
+    Color(0xFF81D4FA), // Box 4: Sky Blue
+    Color(0xFF4FC3F7), // Box 5: Cyan
+    Color(0xFF42A5F5), // Box 6: Blue
+    Color(0xFF673AB7), // Box 7: Deep Purple
+    Color(0xFF66BB6A), // Box 8: Green
+    Color(0xFF2E7D32)  // Box 9: Dark Forest Green / Mastered
+)
+
+fun colorForLeitnerBox(box: Int): Color {
+    return LeitnerBoxColors.getOrElse(box.coerceIn(0, 9)) { LeitnerBoxColors[0] }
 }

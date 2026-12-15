@@ -1,6 +1,7 @@
 package com.matthieu.zi_app.ui
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.data.local.AndZiDatabase
@@ -9,19 +10,22 @@ import com.matthieu.zi_app.data.repository.ProgressRepository
 import com.matthieu.zi_app.data.repository.StudyRepository
 import com.matthieu.zi_app.data.repository.VocabularyRepository
 import com.matthieu.zi_app.ui.analytics.AnalyticsViewModel
-import com.matthieu.zi_app.ui.analytics.TimeRange
+import com.matthieu.zi_app.ui.home.TimeRange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,15 +35,17 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class AnalyticsViewModelTest {
 
-    private val testDispatcher = UnconfinedTestDispatcher()
+    private lateinit var testDispatcher: TestDispatcher
     private lateinit var andZiDb: AndZiDatabase
     private lateinit var progressDb: ProgressDatabase
     private lateinit var vocRepo: VocabularyRepository
     private lateinit var studyRepo: StudyRepository
     private lateinit var progressRepo: ProgressRepository
+    private var viewModel: AnalyticsViewModel? = null
 
     @Before
     fun setup() {
+        testDispatcher = UnconfinedTestDispatcher()
         Dispatchers.setMain(testDispatcher)
         val context = ApplicationProvider.getApplicationContext<Context>()
         andZiDb = AndZiDatabase.createInMemory(context)
@@ -51,66 +57,136 @@ class AnalyticsViewModelTest {
     }
 
     @After
-    fun teardown() {
+    fun teardown() = runBlocking {
+        viewModel?.viewModelScope?.cancel()
+        viewModel = null
         Dispatchers.resetMain()
         andZiDb.close()
         progressDb.close()
     }
 
     @Test
-    fun testAnalyticsDataLoadingAndFiltering() = runBlocking {
-        val voc1 = Vocabulary("字", "zi4", arrayListOf("character"))
+    fun testAnalyticsViewModelLoadsInitialDistributionAndRetention() = runBlocking {
+        val voc1 = Vocabulary("你", "ni3", arrayListOf("you"))
+        val voc2 = Vocabulary("好", "hao3", arrayListOf("good"))
         vocRepo.addVocabulary(voc1)
+        vocRepo.addVocabulary(voc2)
 
-        val now = 10_000_000L
-        studyRepo.recordReviewResult("字", isCorrect = true, now = now)
+        studyRepo.recordReviewResult("你", isCorrect = true, now = 1000L)
+        studyRepo.recordReviewResult("好", isCorrect = false, now = 1000L)
 
-        val viewModel = AnalyticsViewModel(progressRepo, studyRepo, andZiDb.leitnerDao())
+        val vm = AnalyticsViewModel(studyRepo, progressRepo, leitnerDao = andZiDb.leitnerDao(), dispatcher = testDispatcher)
+        viewModel = vm
 
         val state = withTimeout(3000) {
-            viewModel.uiState.filter { !it.isLoading }.first()
+            vm.uiState.filter { !it.isLoading }.first()
         }
-        assertFalse(state.isLoading)
-        assertEquals(1, state.totalWordsStudied)
-        assertEquals(100f, state.overallAccuracy)
-        assertEquals(1, state.currentStreak)
 
-        // Select 7D range
-        viewModel.selectTimeRange(TimeRange.DAYS_7)
-        val rangeState = withTimeout(3000) {
-            viewModel.uiState.filter { it.selectedTimeRange == TimeRange.DAYS_7 && !it.isLoading }.first()
-        }
-        assertEquals(TimeRange.DAYS_7, rangeState.selectedTimeRange)
+        assertNotNull(state)
+        assertEquals(2, state.totalCards)
+        assertEquals(2, state.totalTested)
+        assertEquals(1, state.totalWrong)
+        assertEquals(50.0f, state.overallAccuracy, 0.01f)
+        assertEquals(1, state.boxDistribution[1])
+        assertEquals(1, state.boxDistribution[0])
     }
 
     @Test
-    fun testUnstudiedVocabularyAnalytics() = runBlocking {
-        // Add vocabulary items without reviewing them
-        vocRepo.addVocabulary(Vocabulary("猫", "mao1", arrayListOf("cat")))
-        vocRepo.addVocabulary(Vocabulary("狗", "gou3", arrayListOf("dog")))
+    fun testAnalyticsViewModelSelectTimeRangeFiltersHistory() = runBlocking {
+        val now = System.currentTimeMillis()
+        progressRepo.recordProgressSnapshot(
+            totalBox1 = 5, totalBox2 = 2, totalBox3 = 1, totalBox4 = 0, totalBox5 = 0,
+            expiredBox2 = 0, expiredBox3 = 0, expiredBox4 = 0, expiredBox5 = 0,
+            date = now
+        )
 
-        val viewModel = AnalyticsViewModel(progressRepo, studyRepo, andZiDb.leitnerDao())
+        val vm = AnalyticsViewModel(studyRepo, progressRepo, leitnerDao = andZiDb.leitnerDao(), dispatcher = testDispatcher)
+        viewModel = vm
 
+        vm.selectTimeRange(TimeRange.DAYS_7)
         val state = withTimeout(3000) {
-            viewModel.uiState.filter { !it.isLoading }.first()
+            vm.uiState.filter { !it.isLoading && it.progressRecords.isNotEmpty() }.first()
         }
 
-        assertFalse(state.isLoading)
-        // 2 vocabulary words + 2 constituent char_pinyin
-        assertEquals(2, state.totalWordsStudied)
-        assertEquals(2, state.cardsDueToday)
-        assertEquals(2, state.boxDistribution[0])
-        assertEquals(0f, state.overallAccuracy)
-        assertEquals(0, state.totalReviewsCount)
+        assertEquals(TimeRange.DAYS_7, state.selectedTimeRange)
+        assertTrue(state.progressRecords.isNotEmpty())
+    }
 
-        // Memory health should accurately reflect 2 active words all in Due state
-        assertEquals(2, state.memoryHealth.totalActiveWords)
-        assertEquals(2, state.memoryHealth.dueCount)
-        assertEquals(0, state.memoryHealth.strongCount)
+    @Test
+    fun testAvailableTimeRanges_whenSpanLessThan30Days_removes30DAnd90D() = runBlocking {
+        val now = System.currentTimeMillis()
+        // Record 10 days ago and today
+        val tenDaysAgo = now - 10L * 24 * 60 * 60 * 1000L
+        progressRepo.recordProgressSnapshot(
+            totalBox1 = 5, totalBox2 = 0, totalBox3 = 0, totalBox4 = 0, totalBox5 = 0,
+            expiredBox2 = 0, expiredBox3 = 0, expiredBox4 = 0, expiredBox5 = 0,
+            date = tenDaysAgo
+        )
+        progressRepo.recordProgressSnapshot(
+            totalBox1 = 6, totalBox2 = 0, totalBox3 = 0, totalBox4 = 0, totalBox5 = 0,
+            expiredBox2 = 0, expiredBox3 = 0, expiredBox4 = 0, expiredBox5 = 0,
+            date = now
+        )
 
-        // Forecast should have 2 total cards
-        assertEquals(2, state.forecastData.totalCards)
-        assertFalse(state.forecastData.points.isEmpty())
-        assertFalse(state.progressRecords.isEmpty())
+        val vm = AnalyticsViewModel(studyRepo, progressRepo, leitnerDao = andZiDb.leitnerDao(), dispatcher = testDispatcher)
+        viewModel = vm
+
+        val state = withTimeout(3000) {
+            vm.uiState.filter { !it.isLoading }.first()
+        }
+
+        assertEquals(listOf(TimeRange.DAYS_7, TimeRange.ALL), state.availableTimeRanges)
+    }
+
+    @Test
+    fun testAvailableTimeRanges_whenSpanBetween30And90Days_includes30DButRemoves90D() = runBlocking {
+        val now = System.currentTimeMillis()
+        // Record 45 days ago and today
+        val fortyFiveDaysAgo = now - 45L * 24 * 60 * 60 * 1000L
+        progressRepo.recordProgressSnapshot(
+            totalBox1 = 5, totalBox2 = 0, totalBox3 = 0, totalBox4 = 0, totalBox5 = 0,
+            expiredBox2 = 0, expiredBox3 = 0, expiredBox4 = 0, expiredBox5 = 0,
+            date = fortyFiveDaysAgo
+        )
+        progressRepo.recordProgressSnapshot(
+            totalBox1 = 6, totalBox2 = 0, totalBox3 = 0, totalBox4 = 0, totalBox5 = 0,
+            expiredBox2 = 0, expiredBox3 = 0, expiredBox4 = 0, expiredBox5 = 0,
+            date = now
+        )
+
+        val vm = AnalyticsViewModel(studyRepo, progressRepo, leitnerDao = andZiDb.leitnerDao(), dispatcher = testDispatcher)
+        viewModel = vm
+
+        val state = withTimeout(3000) {
+            vm.uiState.filter { !it.isLoading }.first()
+        }
+
+        assertEquals(listOf(TimeRange.DAYS_7, TimeRange.DAYS_30, TimeRange.ALL), state.availableTimeRanges)
+    }
+
+    @Test
+    fun testAvailableTimeRanges_whenSpan90DaysOrMore_includesAllOptions() = runBlocking {
+        val now = System.currentTimeMillis()
+        // Record 100 days ago and today
+        val hundredDaysAgo = now - 100L * 24 * 60 * 60 * 1000L
+        progressRepo.recordProgressSnapshot(
+            totalBox1 = 5, totalBox2 = 0, totalBox3 = 0, totalBox4 = 0, totalBox5 = 0,
+            expiredBox2 = 0, expiredBox3 = 0, expiredBox4 = 0, expiredBox5 = 0,
+            date = hundredDaysAgo
+        )
+        progressRepo.recordProgressSnapshot(
+            totalBox1 = 6, totalBox2 = 0, totalBox3 = 0, totalBox4 = 0, totalBox5 = 0,
+            expiredBox2 = 0, expiredBox3 = 0, expiredBox4 = 0, expiredBox5 = 0,
+            date = now
+        )
+
+        val vm = AnalyticsViewModel(studyRepo, progressRepo, leitnerDao = andZiDb.leitnerDao(), dispatcher = testDispatcher)
+        viewModel = vm
+
+        val state = withTimeout(3000) {
+            vm.uiState.filter { !it.isLoading }.first()
+        }
+
+        assertEquals(listOf(TimeRange.DAYS_7, TimeRange.DAYS_30, TimeRange.DAYS_90, TimeRange.ALL), state.availableTimeRanges)
     }
 }

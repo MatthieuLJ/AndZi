@@ -7,6 +7,7 @@ import com.matthieu.zi_app.data.local.AndZiDatabase
 import com.matthieu.zi_app.data.local.entity.HskVocabEntity
 import com.matthieu.zi_app.data.repository.StudyRepository
 import com.matthieu.zi_app.data.repository.VocabularyRepository
+import com.matthieu.zi_app.domain.srs.ReviewGrade
 import com.matthieu.zi_app.ui.dictionary.DictionaryViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -236,7 +237,7 @@ class DictionaryViewModelTest {
     }
 
     @Test
-    fun testInitialWordSuggestionLoadsAndExecutesSearch() = runBlocking {
+    fun testInitialStateHasEmptyQueryAndNoAutoSuggestion() = runBlocking {
         dictRepo.insertHskVocab(
             listOf(
                 com.matthieu.zi_app.data.local.entity.HskVocabEntity("你", hskLevel = 1, freqRank = 1, isChar = 1)
@@ -246,16 +247,40 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        val state = withTimeout(3000) {
-            viewModel.uiState.filter { it.isAutoSuggested && it.query.isNotEmpty() && !it.isSearching && it.results.isNotEmpty() }.first()
+        val state = viewModel.uiState.value
+        assertEquals("", state.query)
+        assertNull(state.suggestedWord)
+        assertFalse(state.isAutoSuggested)
+        assertNull(state.suggestionReason)
+        assertTrue(state.results.isEmpty())
+        assertTrue(state.diceFace in com.matthieu.zi_app.ui.dictionary.VALID_DICE_FACES)
+        org.junit.Assert.assertNotEquals(4, state.diceFace)
+    }
+
+    @Test
+    fun testDiceFaceRandomizesOnOpenAndNeverShowsFour() = runBlocking {
+        val rng = kotlin.random.Random(12345)
+        val viewModel = DictionaryViewModel(
+            dictRepo,
+            userVocRepo,
+            studyRepo,
+            debounceMillis = 0L,
+            random = rng
+        )
+
+        val observedFaces = mutableSetOf<Int>()
+        observedFaces.add(viewModel.uiState.value.diceFace)
+
+        repeat(200) {
+            viewModel.refresh()
+            val face = viewModel.uiState.value.diceFace
+            org.junit.Assert.assertNotEquals("Dice face must never be 4", 4, face)
+            assertTrue(face in com.matthieu.zi_app.ui.dictionary.VALID_DICE_FACES)
+            observedFaces.add(face)
         }
 
-        assertEquals("你", state.query)
-        assertEquals("你", state.suggestedWord)
-        assertTrue(state.isAutoSuggested)
-        assertNotNull(state.suggestionReason)
-        assertEquals(1, state.results.size)
-        assertEquals("你", state.results[0].chinese)
+        // All valid faces {1, 2, 3, 5, 6} should be reachable across opens
+        assertEquals(setOf(1, 2, 3, 5, 6), observedFaces)
     }
 
     @Test
@@ -271,12 +296,11 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        // Wait for initial suggestion
-        withTimeout(3000) {
-            viewModel.uiState.filter { it.isAutoSuggested && it.query.isNotEmpty() }.first()
-        }
+        // Initially empty
+        assertEquals("", viewModel.uiState.value.query)
+        assertFalse(viewModel.uiState.value.isAutoSuggested)
 
-        // Trigger refresh and wait for suggested query and search to complete
+        // Clicking dice triggers suggestion and executes search
         viewModel.refreshSuggestion()
 
         val refreshedState = withTimeout(3000) {
@@ -286,6 +310,7 @@ class DictionaryViewModelTest {
         assertTrue(refreshedState.query in listOf("你", "好"))
         assertTrue(refreshedState.isAutoSuggested)
         assertNotNull(refreshedState.suggestionReason)
+        org.junit.Assert.assertNotEquals(4, refreshedState.diceFace)
     }
 
     @Test
@@ -303,13 +328,14 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        // 1. Initial suggestion
+        // 1. First dice click -> suggests first word
+        viewModel.refreshSuggestion()
         val s1 = withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested && it.query.isNotEmpty() && !it.isSearching }.first()
         }
         val firstWord = s1.query
 
-        // 2. First refresh -> must be different from firstWord
+        // 2. Second dice click -> must be different from firstWord
         viewModel.refreshSuggestion()
         val s2 = withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested && it.query != firstWord && !it.isSearching }.first()
@@ -317,7 +343,7 @@ class DictionaryViewModelTest {
         val secondWord = s2.query
         assertTrue(secondWord != firstWord)
 
-        // 3. Second refresh -> must be different from both firstWord and secondWord
+        // 3. Third dice click -> must be different from both firstWord and secondWord
         viewModel.refreshSuggestion()
         val s3 = withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested && it.query != firstWord && it.query != secondWord && !it.isSearching }.first()
@@ -338,7 +364,8 @@ class DictionaryViewModelTest {
 
         val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
 
-        // Wait for initial suggestion
+        // Trigger suggestion via dice
+        viewModel.refreshSuggestion()
         withTimeout(3000) {
             viewModel.uiState.filter { it.isAutoSuggested }.first()
         }
@@ -382,5 +409,163 @@ class DictionaryViewModelTest {
         assertEquals("大", state.results[0].chinese)
         assertEquals("大家", state.results[1].chinese)
         assertEquals("大意", state.results[2].chinese)
+    }
+
+    @Test
+    fun testAddCustomTranslationPersistsAndSelectsTranslation() = runBlocking {
+        val word = Vocabulary(
+            "照顾",
+            "zhao4gu5",
+            arrayListOf("to take care of", "to look after")
+        )
+        dictRepo.addVocabulary(word)
+
+        val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
+        viewModel.selectWord(word)
+
+        withTimeout(3000) {
+            viewModel.uiState.filter { it.selectedWord?.chinese == "照顾" }.first()
+        }
+
+        // Add a custom translation manually
+        viewModel.addCustomTranslation("  to care for  ")
+
+        val stateAfterCustom = withTimeout(3000) {
+            viewModel.uiState.filter { it.selectedTranslations.contains("to care for") }.first()
+        }
+
+        assertTrue(stateAfterCustom.isInStudyQueue)
+        assertEquals(setOf("to care for"), stateAfterCustom.selectedTranslations)
+        assertTrue(stateAfterCustom.selectedWord!!.english.contains("to care for"))
+
+        // Verify in user DB
+        val userVoc = userVocRepo.getVocabularyForChinese("照顾").first()
+        assertEquals(listOf("to care for"), userVoc.english)
+
+        // Clear selection and re-select the dictionary word -> custom translation should still be merged and selected
+        viewModel.clearSelection()
+        viewModel.selectWord(word)
+        val reselectedState = withTimeout(3000) {
+            viewModel.uiState.filter { it.selectedWord?.chinese == "照顾" }.first()
+        }
+        assertTrue(reselectedState.selectedWord!!.english.contains("to care for"))
+        assertTrue(reselectedState.selectedTranslations.contains("to care for"))
+    }
+
+    @Test
+    fun testWordNotInStudyHasNoTranslationsSelectedEvenWithLeitnerRecord() = runBlocking {
+        // Compound word is in user study list
+        val compoundWord = Vocabulary("明天", "ming2tian1", arrayListOf("tomorrow"))
+        dictRepo.addVocabulary(compoundWord)
+        userVocRepo.addVocabulary(compoundWord)
+        studyRepo.recordReviewGrade("明天", ReviewGrade.GOOD)
+
+        // Constituent character "明" exists in dictionary
+        val charWord = Vocabulary("明", "ming2", arrayListOf("bright", "clear"))
+        dictRepo.addVocabulary(charWord)
+
+        // Even if "明" was reviewed in character-based quizzes (so it has a Leitner record)
+        studyRepo.recordReviewGrade("明", ReviewGrade.GOOD)
+
+        val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
+
+        // Directly select character "明"
+        viewModel.selectWord(charWord)
+        val selectedState = withTimeout(3000) {
+            viewModel.uiState.filter { it.selectedWord?.chinese == "明" }.first()
+        }
+
+        // None of the dictionary translations should be pre-selected as "In Study"
+        assertEquals("明", selectedState.selectedWord?.chinese)
+        assertTrue(selectedState.selectedWord?.english?.contains("bright") == true)
+        assertTrue(selectedState.selectedWord?.english?.contains("clear") == true)
+        assertEquals(emptySet<String>(), selectedState.selectedTranslations)
+        assertFalse(selectedState.isInStudyQueue)
+        assertNull(selectedState.currentBox)
+    }
+
+    @Test
+    fun testSelectCharacterFromConstituent_dismissesSheetAndSearchesCharacter() = runBlocking {
+        val word1 = Vocabulary("明天", "ming2tian1", arrayListOf("tomorrow"))
+        val word2 = Vocabulary("天", "tian1", arrayListOf("day", "sky"))
+        val word3 = Vocabulary("天气", "tian1qi4", arrayListOf("weather"))
+        dictRepo.addVocabulary(word1)
+        dictRepo.addVocabulary(word2)
+        dictRepo.addVocabulary(word3)
+
+        val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L)
+
+        // User opens "明天"
+        viewModel.selectWord(word1)
+        withTimeout(3000) {
+            viewModel.uiState.filter { it.selectedWord?.chinese == "明天" }.first()
+        }
+
+        // Tap constituent character "天"
+        viewModel.selectCharacterFromConstituent("天")
+        val stateAfterTap = withTimeout(3000) {
+            viewModel.uiState.filter { it.query == "天" && !it.isSearching && it.results.isNotEmpty() }.first()
+        }
+
+        // Bottom sheet is dismissed
+        assertNull(stateAfterTap.selectedWord)
+        // Search query is set to "天"
+        assertEquals("天", stateAfterTap.query)
+        // Results include both words starting with "天" and words containing "天"
+        val resultWords = stateAfterTap.results.map { it.chinese }
+        assertTrue(resultWords.contains("天"))
+        assertTrue(resultWords.contains("天气"))
+        assertTrue(resultWords.contains("明天"))
+    }
+
+    @Test
+    fun testUnlearnedHskList_removesWordWhenWordBecomesStudied() = runBlocking {
+        // Seed HSK 1 words into dictionary
+        val w1 = Vocabulary("你", "ni3", arrayListOf("you"))
+        val w2 = Vocabulary("好", "hao3", arrayListOf("good"))
+        dictRepo.addVocabulary(w1)
+        dictRepo.addVocabulary(w2)
+        dictRepo.insertHskVocab(
+            listOf(
+                com.matthieu.zi_app.data.local.entity.HskVocabEntity("你", hskLevel = 1, freqRank = 1, isChar = 1),
+                com.matthieu.zi_app.data.local.entity.HskVocabEntity("好", hskLevel = 1, freqRank = 2, isChar = 1)
+            )
+        )
+
+        val viewModel = DictionaryViewModel(dictRepo, userVocRepo, studyRepo, debounceMillis = 0L, initialHskLevel = 1)
+        viewModel.selectStudyFilter(com.matthieu.zi_app.ui.dictionary.DictionaryStudyFilter.UNLEARNED)
+
+        val unlearnedInitial = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 2 }.first()
+        }
+        assertEquals(2, unlearnedInitial.items.size)
+        assertTrue(unlearnedInitial.items.any { it.vocabulary.chinese == "你" })
+        assertTrue(unlearnedInitial.items.any { it.vocabulary.chinese == "好" })
+
+        // Simulate WordDetailViewModel adding translations and studying "你"
+        val detailViewModel = com.matthieu.zi_app.ui.detail.WordDetailViewModel(
+            targetHanzi = "你",
+            targetPinyin = "ni3",
+            dictionaryRepository = dictRepo,
+            localVocabularyRepository = userVocRepo,
+            studyRepository = studyRepo
+        )
+        withTimeout(3000) { detailViewModel.uiState.filter { !it.isLoading }.first() }
+        detailViewModel.toggleTranslation("you")
+
+        // Now verify DictionaryViewModel automatically reflects that "你" is no longer in UNLEARNED!
+        val unlearnedAfter = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 1 }.first()
+        }
+        assertEquals(1, unlearnedAfter.items.size)
+        assertEquals("好", unlearnedAfter.items[0].vocabulary.chinese)
+        assertFalse(unlearnedAfter.items.any { it.vocabulary.chinese == "你" })
+
+        // When switching filter to IN_STUDY, "你" should be present!
+        viewModel.selectStudyFilter(com.matthieu.zi_app.ui.dictionary.DictionaryStudyFilter.IN_STUDY)
+        val inStudyState = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 1 && it.items[0].vocabulary.chinese == "你" }.first()
+        }
+        assertEquals("你", inStudyState.items[0].vocabulary.chinese)
     }
 }

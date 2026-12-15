@@ -1,17 +1,26 @@
 package com.matthieu.zi_app.data.repository
 
+import com.matthieu.zi_app.CharacterComponent
+import com.matthieu.zi_app.CharacterDecomposition
 import com.matthieu.zi_app.ParsedElementType
 import com.matthieu.zi_app.PinyinParser
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.data.local.dao.VocabularyDao
 import com.matthieu.zi_app.data.local.entity.CharPinyinEntity
+import com.matthieu.zi_app.data.local.entity.CharSimilarityEntity
+import com.matthieu.zi_app.data.local.entity.CharacterDecompositionEntity
+import com.matthieu.zi_app.data.local.entity.CharacterStrokeEntity
 import com.matthieu.zi_app.data.local.entity.ChineseWordEntity
 import com.matthieu.zi_app.data.local.entity.EnglishTranslationEntity
 import com.matthieu.zi_app.data.local.entity.HskVocabEntity
 import com.matthieu.zi_app.data.local.entity.WordSegmentEntity
 import com.matthieu.zi_app.data.local.model.WordWithDetails
+import com.matthieu.zi_app.domain.writing.HanziCharacter
+import com.matthieu.zi_app.domain.writing.HanziPoint
+import com.matthieu.zi_app.domain.writing.HanziStroke
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.util.Locale
 
 data class PinyinSearchParams(
@@ -189,6 +198,18 @@ class VocabularyRepository(
         val byChinese = vocabularyDao.searchByChinesePrefix(cleanQuery, limit)
         results.addAll(byChinese)
 
+        // If searching Chinese character(s) and results < limit, also include compound words containing the character(s)
+        if (results.size < limit && cleanQuery.any { Character.isIdeographic(it.code) }) {
+            val containing = vocabularyDao.getWordsContainingCharacter(cleanQuery)
+            val existingIds = results.map { it.word.cwordId }.toSet()
+            for (item in containing) {
+                if (results.size >= limit) break
+                if (item.word.cwordId !in existingIds) {
+                    results.add(item)
+                }
+            }
+        }
+
         if (results.size < limit) {
             val params = PinyinSearchParams.fromQuery(cleanQuery)
             if (params.rawPrefixGlob.isNotEmpty() || params.syllablePrefix.isNotEmpty()) {
@@ -279,6 +300,10 @@ class VocabularyRepository(
         vocabularyDao.getAllDistinctHanzi()
     }
 
+    suspend fun getAllCharPinyins(): List<CharPinyinEntity> = withContext(Dispatchers.IO) {
+        vocabularyDao.getAllCharPinyins()
+    }
+
     suspend fun getRandomTranslations(limit: Int = 30): List<String> = withContext(Dispatchers.IO) {
         vocabularyDao.getRandomTranslations(limit)
     }
@@ -289,6 +314,10 @@ class VocabularyRepository(
 
     suspend fun getWordCount(): Int = withContext(Dispatchers.IO) {
         vocabularyDao.getWordCount()
+    }
+
+    suspend fun getAllDistinctWords(): List<String> = withContext(Dispatchers.IO) {
+        vocabularyDao.getAllDistinctWords()
     }
 
     suspend fun getCompoundWordsForCharPinyin(hanzi: String, pinyin: String, limit: Int = 4): List<String> = withContext(Dispatchers.IO) {
@@ -315,15 +344,107 @@ class VocabularyRepository(
     }
 
     suspend fun getHskVocabForWords(words: List<String>): List<HskVocabEntity> = withContext(Dispatchers.IO) {
-        if (words.isEmpty()) emptyList() else vocabularyDao.getHskVocabForWords(words)
+        if (words.isEmpty()) emptyList() else words.chunked(900).flatMap { vocabularyDao.getHskVocabForWords(it) }
     }
 
     suspend fun getHskVocabForWord(hanzi: String): HskVocabEntity? = withContext(Dispatchers.IO) {
         vocabularyDao.getHskVocabForWord(hanzi)
     }
 
+    suspend fun getHskLevelCounts(): Map<Int, Int> = withContext(Dispatchers.IO) {
+        vocabularyDao.getHskLevelCounts().associate { it.hskLevel to it.count }
+    }
+
+    suspend fun getVocabularyForHskLevel(level: Int): List<Vocabulary> = withContext(Dispatchers.IO) {
+        vocabularyDao.getWordsWithDetailsForHskLevel(level).map { toVocabulary(it) }
+    }
+
     suspend fun insertHskVocab(entities: List<HskVocabEntity>) = withContext(Dispatchers.IO) {
         vocabularyDao.insertHskVocab(entities)
+    }
+
+    suspend fun getSimilarCharacters(hanzi: String, limit: Int = 10): List<String> = withContext(Dispatchers.IO) {
+        vocabularyDao.getSimilarCharacters(hanzi, limit)
+    }
+
+    suspend fun getSimilarCharacterDetails(hanzi: String, limit: Int = 10): List<com.matthieu.zi_app.data.local.entity.CharSimilarityEntity> = withContext(Dispatchers.IO) {
+        vocabularyDao.getSimilarCharacterDetails(hanzi, limit)
+    }
+
+    suspend fun getPinyinsForHanziList(hanziList: List<String>): List<String> = withContext(Dispatchers.IO) {
+        if (hanziList.isEmpty()) emptyList() else vocabularyDao.getPinyinsForHanziList(hanziList)
+    }
+
+    suspend fun getAllDistinctPinyins(limit: Int = 100): List<String> = withContext(Dispatchers.IO) {
+        vocabularyDao.getAllDistinctPinyins(limit)
+    }
+
+    suspend fun getCharacterStroke(hanzi: String): CharacterStrokeEntity? = withContext(Dispatchers.IO) {
+        vocabularyDao.getCharacterStroke(hanzi)
+    }
+
+    suspend fun getHanziCharacter(hanzi: String): HanziCharacter? = withContext(Dispatchers.IO) {
+        val entity = vocabularyDao.getCharacterStroke(hanzi) ?: return@withContext null
+        try {
+            val strokesArray = JSONArray(entity.strokes)
+            val mediansArray = JSONArray(entity.medians)
+            val strokeList = ArrayList<HanziStroke>(strokesArray.length())
+            for (i in 0 until strokesArray.length()) {
+                val path = strokesArray.getString(i)
+                val strokeMedian = mediansArray.getJSONArray(i)
+                val points = ArrayList<HanziPoint>(strokeMedian.length())
+                for (j in 0 until strokeMedian.length()) {
+                    val pt = strokeMedian.getJSONArray(j)
+                    points.add(HanziPoint(pt.getDouble(0).toFloat(), pt.getDouble(1).toFloat()))
+                }
+                strokeList.add(HanziStroke(strokeNum = i, svgPath = path, points = points))
+            }
+            HanziCharacter(hanzi = entity.hanzi, strokes = strokeList, strokeCount = entity.strokeCount)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    suspend fun getCharacterDecomposition(hanzi: String): CharacterDecomposition? = withContext(Dispatchers.IO) {
+        val entity = vocabularyDao.getCharacterDecomposition(hanzi) ?: return@withContext null
+        try {
+            val compArray = JSONArray(entity.components)
+            val compList = ArrayList<CharacterComponent>(compArray.length())
+            for (i in 0 until compArray.length()) {
+                val obj = compArray.getJSONObject(i)
+                val optNullable = { key: String ->
+                    if (!obj.has(key) || obj.isNull(key)) null
+                    else obj.optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
+                }
+                compList.add(
+                    CharacterComponent(
+                        glyph = obj.optString("glyph", ""),
+                        role = obj.optString("role", "component"),
+                        pinyin = optNullable("pinyin"),
+                        meaning = optNullable("meaning"),
+                        hint = optNullable("hint"),
+                        baseRadical = optNullable("base_radical")
+                    )
+                )
+            }
+            CharacterDecomposition(
+                hanzi = entity.hanzi,
+                type = entity.type,
+                hint = entity.hint,
+                semantic = entity.semantic,
+                phonetic = entity.phonetic,
+                decomposition = entity.decomposition,
+                components = compList
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    suspend fun insertCharacterDecompositions(entities: List<CharacterDecompositionEntity>) = withContext(Dispatchers.IO) {
+        vocabularyDao.insertCharacterDecompositions(entities)
     }
 
     private fun toVocabulary(details: WordWithDetails): Vocabulary {

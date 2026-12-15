@@ -7,6 +7,7 @@ import com.matthieu.zi_app.data.local.AndZiDatabase
 import com.matthieu.zi_app.data.repository.StudyRepository
 import com.matthieu.zi_app.data.repository.VocabularyRepository
 import com.matthieu.zi_app.domain.srs.ReviewGrade
+import com.matthieu.zi_app.ui.vocabulary.ActiveCardTab
 import com.matthieu.zi_app.ui.vocabulary.ActiveVocabularyItem
 import com.matthieu.zi_app.ui.vocabulary.VocabularyListViewModel
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -177,5 +179,199 @@ class VocabularyListViewModelTest {
         // Verify in DB
         val leitnerState = studyRepo.getLeitnerState("北京")
         assertEquals(null, leitnerState)
+    }
+
+    @Test
+    fun testBoxRangeFilteringAndAdaptation() = runBlocking {
+        val word1 = Vocabulary("一", "yi1", arrayListOf("one"))
+        val word3 = Vocabulary("三", "san1", arrayListOf("three"))
+        val word5 = Vocabulary("五", "wu3", arrayListOf("five"))
+        val word7 = Vocabulary("七", "qi1", arrayListOf("seven"))
+
+        userVocRepo.addVocabulary(word1)
+        userVocRepo.addVocabulary(word3)
+        userVocRepo.addVocabulary(word5)
+        userVocRepo.addVocabulary(word7)
+
+        // Advance words to specific boxes
+        // word1: Box 1
+        studyRepo.recordReviewGrade("一", ReviewGrade.GOOD)
+        // word3: Box 3
+        repeat(3) { studyRepo.recordReviewGrade("三", ReviewGrade.GOOD) }
+        // word5: Box 5
+        repeat(5) { studyRepo.recordReviewGrade("五", ReviewGrade.GOOD) }
+        // word7: Box 7
+        repeat(7) { studyRepo.recordReviewGrade("七", ReviewGrade.GOOD) }
+
+        val viewModel = VocabularyListViewModel(userVocRepo, dictRepo, studyRepo)
+        val state = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 4 }.first()
+        }
+
+        // Verify bounds adapt strictly to existing boxes (1 to 7, not up to 9)
+        assertEquals(1, state.minAvailableBox)
+        assertEquals(7, state.maxAvailableBox)
+        assertEquals(setOf(1, 3, 5, 7), state.boxCounts.keys)
+        assertFalse(state.boxCounts.containsKey(8))
+        assertFalse(state.boxCounts.containsKey(9))
+        assertFalse(state.boxCounts.containsKey(0))
+
+        // Filter for range 2..5 (should include Box 3 and Box 5)
+        viewModel.onBoxRangeChanged(2..5)
+        val rangeState = viewModel.uiState.value
+        assertEquals(2..5, rangeState.selectedBoxRange)
+        assertEquals(2, rangeState.filteredItems.size)
+        assertTrue(rangeState.filteredItems.any { it.vocabulary.chinese == "三" })
+        assertTrue(rangeState.filteredItems.any { it.vocabulary.chinese == "五" })
+        assertFalse(rangeState.filteredItems.any { it.vocabulary.chinese == "一" })
+        assertFalse(rangeState.filteredItems.any { it.vocabulary.chinese == "七" })
+
+        // Single box selection (Box 7)
+        viewModel.onBoxRangeChanged(7..7)
+        val singleBoxState = viewModel.uiState.value
+        assertEquals(7..7, singleBoxState.selectedBoxRange)
+        assertEquals(1, singleBoxState.filteredItems.size)
+        assertEquals("七", singleBoxState.filteredItems.first().vocabulary.chinese)
+
+        // Clear range filter
+        viewModel.onBoxRangeChanged(null)
+        val resetState = viewModel.uiState.value
+        assertEquals(null, resetState.selectedBoxRange)
+        assertEquals(4, resetState.filteredItems.size)
+
+        // Full range selection (1..7) simplifies to null (All)
+        viewModel.onBoxRangeChanged(1..7)
+        assertEquals(null, viewModel.uiState.value.selectedBoxRange)
+        assertEquals(4, viewModel.uiState.value.filteredItems.size)
+    }
+
+    @Test
+    fun testCombinedBoxRangeAndSearchQuery() = runBlocking {
+        val wordA = Vocabulary("大", "da4", arrayListOf("big"))
+        val wordB = Vocabulary("小", "xiao3", arrayListOf("small"))
+        val wordC = Vocabulary("大家", "da4jia1", arrayListOf("everyone"))
+
+        userVocRepo.addVocabulary(wordA)
+        userVocRepo.addVocabulary(wordB)
+        userVocRepo.addVocabulary(wordC)
+
+        studyRepo.recordReviewGrade("大", ReviewGrade.GOOD) // Box 1
+        repeat(2) { studyRepo.recordReviewGrade("小", ReviewGrade.GOOD) } // Box 2
+        repeat(2) { studyRepo.recordReviewGrade("大家", ReviewGrade.GOOD) } // Box 2
+
+        val viewModel = VocabularyListViewModel(userVocRepo, dictRepo, studyRepo)
+        withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 3 }.first()
+        }
+
+        // Filter by Box 2..2
+        viewModel.onBoxRangeChanged(2..2)
+        assertEquals(2, viewModel.uiState.value.filteredItems.size)
+
+        // Search for "da" while box 2..2 filter is active
+        viewModel.onSearchQueryChanged("da")
+        val combinedState = viewModel.uiState.value
+        assertEquals(1, combinedState.filteredItems.size)
+        assertEquals("大家", combinedState.filteredItems.first().vocabulary.chinese)
+    }
+
+    @Test
+    fun testConstituentCharacterHasNoTranslationsSelectedWhenNotInStudy() = runBlocking {
+        // Compound word is in user study list
+        val compoundWord = Vocabulary("明天", "ming2tian1", arrayListOf("tomorrow"))
+        userVocRepo.addVocabulary(compoundWord)
+        studyRepo.recordReviewGrade("明天", ReviewGrade.GOOD)
+
+        // Constituent character "明" exists in dictionary with definitions, but was not added to user vocabulary
+        val charWord = Vocabulary("明", "ming2", arrayListOf("bright", "clear"))
+        dictRepo.addVocabulary(charWord)
+
+        val viewModel = VocabularyListViewModel(userVocRepo, dictRepo, studyRepo)
+        val initial = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.isNotEmpty() }.first()
+        }
+
+        // Clicking constituent character "明"
+        viewModel.selectCharacterFromConstituent("明")
+        val selectedState = withTimeout(3000) {
+            viewModel.uiState.filter { it.selectedWord?.chinese == "明" }.first()
+        }
+
+        // The character definitions are visible, but NONE should be selected as in-study
+        assertEquals("明", selectedState.selectedWord?.chinese)
+        assertTrue(selectedState.selectedWord?.english?.contains("bright") == true)
+        assertTrue(selectedState.selectedWord?.english?.contains("clear") == true)
+        assertEquals(emptySet<String>(), selectedState.selectedTranslations)
+        assertFalse(selectedState.isInStudyQueue)
+        assertNull(selectedState.currentBox)
+    }
+
+    @Test
+    fun testActiveCharacterCardsTabAndBoxDistribution() = runBlocking {
+        // Add two compound words sharing character '学'
+        val word1 = Vocabulary("学习", "xue2xi2", arrayListOf("to study"))
+        val word2 = Vocabulary("学生", "xue2sheng1", arrayListOf("student"))
+        userVocRepo.addVocabulary(word1)
+        userVocRepo.addVocabulary(word2)
+
+        // Advance words to Box 7
+        repeat(7) {
+            studyRepo.recordReviewGrade("学习", ReviewGrade.GOOD)
+            studyRepo.recordReviewGrade("学生", ReviewGrade.GOOD)
+        }
+
+        // Advance constituent character '学' to Box 8
+        repeat(8) {
+            studyRepo.recordReviewGrade("学", ReviewGrade.GOOD)
+        }
+
+        val viewModel = VocabularyListViewModel(userVocRepo, dictRepo, studyRepo)
+        val state = withTimeout(3000) {
+            viewModel.uiState.filter { it.items.size == 2 && it.characterItems.isNotEmpty() }.first()
+        }
+
+        // On Active Word Cards tab (default):
+        assertEquals(ActiveCardTab.WORDS, state.currentTab)
+        assertEquals(2, state.items.size)
+        // Word cards only go up to Box 7
+        assertEquals(2, state.boxCounts[7])
+        assertNull(state.boxCounts[8])
+
+        // Switch to Active Character Cards tab:
+        viewModel.selectTab(ActiveCardTab.CHARACTERS)
+        val charState = withTimeout(3000) {
+            viewModel.uiState.filter { it.currentTab == ActiveCardTab.CHARACTERS }.first()
+        }
+
+        // Characters list includes '学', '习', '生'
+        assertTrue(charState.characterItems.any { it.character == "学" })
+        assertTrue(charState.characterItems.any { it.character == "习" })
+        assertTrue(charState.characterItems.any { it.character == "生" })
+
+        // Character '学' is in Box 8 and lists both containing words
+        val xueChar = charState.characterItems.first { it.character == "学" }
+        assertEquals(8, xueChar.leitnerState?.box)
+        assertTrue(xueChar.pinyins.contains("xue2"))
+        assertTrue(xueChar.containingWords.contains("学习"))
+        assertTrue(xueChar.containingWords.contains("学生"))
+
+        // Box counts on Character tab now shows Box 8!
+        assertEquals(1, charState.boxCounts[8])
+
+        // Search on character cards tab
+        viewModel.onSearchQueryChanged("生")
+        val searched = withTimeout(3000) {
+            viewModel.uiState.filter { it.query == "生" }.first()
+        }
+        assertTrue(searched.filteredCharacterItems.any { it.character == "生" })
+
+        // Box filter on character cards tab for Box 8
+        viewModel.onSearchQueryChanged("")
+        viewModel.onBoxRangeChanged(8..8)
+        val boxFiltered = withTimeout(3000) {
+            viewModel.uiState.filter { it.selectedBoxRange == 8..8 }.first()
+        }
+        assertEquals(1, boxFiltered.filteredCharacterItems.size)
+        assertEquals("学", boxFiltered.filteredCharacterItems.first().character)
     }
 }

@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <application
         android:name=".AndZiApplication"
         android:allowBackup="true"
-        android:icon="@drawable/zi_icon"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:logo="@drawable/zi_icon_notification"
-        android:theme="@style/Theme.AndZi">
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/Theme.AndZi"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"
@@ -26,6 +32,15 @@
         <activity
             android:name=".ComposeTestActivity"
             android:exported="false" />
+
+        <service
+            android:name=".ui.podcast.player.PodcastMediaSessionService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

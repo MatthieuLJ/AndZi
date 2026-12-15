@@ -233,7 +233,228 @@ class DatabaseMigrationTest {
         assertEquals(1, hskVocab!!.hskLevel)
         assertEquals(150, hskVocab.freqRank)
 
+        // 5. Verify new CharSimilarity functionality works on the upgraded database
+        roomDb.vocabularyDao().insertCharSimilarities(
+            listOf(
+                com.matthieu.zi_app.data.local.entity.CharSimilarityEntity(
+                    hanzi = "喝",
+                    similarHanzi = "渴",
+                    score = 0.85f,
+                    sharedComponent = "曷"
+                )
+            )
+        )
+        val similar = roomDb.vocabularyDao().getSimilarCharacters("喝")
+        assertEquals(listOf("渴"), similar)
+
         roomDb.close()
+    }
+
+    @Test
+    fun testMigration8To9CreatesCharSimilarityTable() {
+        val dbFile = context.getDatabasePath(testDbName)
+        dbFile.parentFile?.mkdirs()
+
+        // 1. Create v8 database
+        val sqliteDb = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqliteDb.version = 8
+        sqliteDb.execSQL("CREATE TABLE hsk_vocab (hanzi TEXT PRIMARY KEY NOT NULL, hsk_level INTEGER NOT NULL, hsk2_level INTEGER NOT NULL DEFAULT 0, freq_rank INTEGER NOT NULL DEFAULT 999999, is_char INTEGER NOT NULL DEFAULT 0)")
+        sqliteDb.close()
+
+        // 2. Run MIGRATION_8_9
+        val factory = FrameworkSQLiteOpenHelperFactory()
+        val helper = factory.create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(testDbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(9) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        AndZiDatabase.MIGRATION_8_9.migrate(db)
+                    }
+                })
+                .build()
+        )
+        val migratedDb = helper.writableDatabase
+
+        // 3. Verify char_similarity table and index exist
+        val tableCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='char_similarity'")
+        assertEquals(1, tableCursor.count)
+        tableCursor.close()
+
+        val indexCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_char_similarity_hanzi_score'")
+        assertEquals(1, indexCursor.count)
+        indexCursor.close()
+
+        // 4. Test insert and query
+        migratedDb.execSQL("INSERT INTO char_similarity (hanzi, similar_hanzi, score, shared_component) VALUES ('楼', '数', 0.792, '娄')")
+        val dataCursor = migratedDb.query("SELECT similar_hanzi, score, shared_component FROM char_similarity WHERE hanzi = '楼'")
+        assertTrue(dataCursor.moveToFirst())
+        assertEquals("数", dataCursor.getString(0))
+        assertEquals(0.792f, dataCursor.getFloat(1), 0.001f)
+        assertEquals("娄", dataCursor.getString(2))
+        dataCursor.close()
+
+        migratedDb.close()
+    }
+
+    @Test
+    fun testMigration9To10CreatesCharacterStrokesTable() {
+        val dbFile = context.getDatabasePath(testDbName)
+        dbFile.parentFile?.mkdirs()
+
+        // 1. Create v9 database
+        val sqliteDb = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqliteDb.version = 9
+        sqliteDb.execSQL("CREATE TABLE char_similarity (hanzi TEXT NOT NULL, similar_hanzi TEXT NOT NULL, score REAL NOT NULL, shared_component TEXT, PRIMARY KEY(hanzi, similar_hanzi))")
+        sqliteDb.close()
+
+        // 2. Run MIGRATION_9_10
+        val factory = FrameworkSQLiteOpenHelperFactory()
+        val helper = factory.create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(testDbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(10) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        AndZiDatabase.MIGRATION_9_10.migrate(db)
+                    }
+                })
+                .build()
+        )
+        val migratedDb = helper.writableDatabase
+
+        // 3. Verify character_strokes table exists
+        val tableCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='character_strokes'")
+        assertEquals(1, tableCursor.count)
+        tableCursor.close()
+
+        // 4. Test insert and query
+        migratedDb.execSQL("INSERT INTO character_strokes (hanzi, strokes, medians, stroke_count) VALUES ('一', '[\"M 250 500 L 750 500\"]', '[[[250,500],[750,500]]]', 1)")
+        val dataCursor = migratedDb.query("SELECT strokes, medians, stroke_count FROM character_strokes WHERE hanzi = '一'")
+        assertTrue(dataCursor.moveToFirst())
+        assertEquals("[\"M 250 500 L 750 500\"]", dataCursor.getString(0))
+        assertEquals("[[[250,500],[750,500]]]", dataCursor.getString(1))
+        assertEquals(1, dataCursor.getInt(2))
+        dataCursor.close()
+
+        migratedDb.close()
+    }
+
+    @Test
+    fun testMigration10To11AddsCustomDataColumnToLeitnerTable() {
+        val dbFile = context.getDatabasePath(testDbName)
+        dbFile.parentFile?.mkdirs()
+
+        // 1. Create v10 database with leitner table without custom_data
+        val sqliteDb = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqliteDb.version = 10
+        sqliteDb.execSQL(
+            """
+            CREATE TABLE leitner (
+                hanzi TEXT NOT NULL,
+                box INTEGER NOT NULL,
+                exp_time INTEGER NOT NULL,
+                num_tested INTEGER NOT NULL DEFAULT 0,
+                num_wrong INTEGER NOT NULL DEFAULT 0,
+                streak INTEGER NOT NULL DEFAULT 0,
+                date_added INTEGER NOT NULL,
+                PRIMARY KEY(hanzi)
+            )
+            """.trimIndent()
+        )
+        sqliteDb.execSQL(
+            """
+            INSERT INTO leitner (hanzi, box, exp_time, num_tested, num_wrong, streak, date_added)
+            VALUES ('学', 3, 1700000000000, 5, 1, 3, 1690000000000)
+            """.trimIndent()
+        )
+        sqliteDb.close()
+
+        // 2. Run MIGRATION_10_11
+        val factory = FrameworkSQLiteOpenHelperFactory()
+        val helper = factory.create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(testDbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(11) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        AndZiDatabase.MIGRATION_10_11.migrate(db)
+                    }
+                })
+                .build()
+        )
+        val migratedDb = helper.writableDatabase
+
+        // 3. Verify existing row has default custom_data '{}'
+        val cursor = migratedDb.query("SELECT hanzi, box, custom_data FROM leitner WHERE hanzi = '学'")
+        assertTrue(cursor.moveToFirst())
+        assertEquals("学", cursor.getString(0))
+        assertEquals(3, cursor.getInt(1))
+        assertEquals("{}", cursor.getString(2))
+        cursor.close()
+
+        // 4. Verify insert with custom_data works
+        migratedDb.execSQL("INSERT INTO leitner (hanzi, box, exp_time, date_added, custom_data) VALUES ('好', 1, 1710000000000, 1710000000000, '{\"ebisu_a\":\"4.0\",\"ebisu_b\":\"4.0\"}')")
+        val cursor2 = migratedDb.query("SELECT custom_data FROM leitner WHERE hanzi = '好'")
+        assertTrue(cursor2.moveToFirst())
+        assertEquals("{\"ebisu_a\":\"4.0\",\"ebisu_b\":\"4.0\"}", cursor2.getString(0))
+        cursor2.close()
+
+        migratedDb.close()
+    }
+
+    @Test
+    fun testMigration11To12CreatesCharacterDecompositionTable() {
+        val dbFile = context.getDatabasePath(testDbName)
+        dbFile.parentFile?.mkdirs()
+
+        // 1. Create v11 database
+        val sqliteDb = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqliteDb.version = 11
+        sqliteDb.close()
+
+        // 2. Run MIGRATION_11_12
+        val factory = FrameworkSQLiteOpenHelperFactory()
+        val helper = factory.create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(testDbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(12) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        AndZiDatabase.MIGRATION_11_12.migrate(db)
+                    }
+                })
+                .build()
+        )
+        val migratedDb = helper.writableDatabase
+
+        // 3. Verify character_decomposition table exists
+        val tableCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='character_decomposition'")
+        assertEquals(1, tableCursor.count)
+        tableCursor.close()
+
+        // 4. Verify index exists
+        val indexCursor = migratedDb.query("SELECT name FROM sqlite_master WHERE type='index' AND name='index_char_decomp_hanzi'")
+        assertEquals(1, indexCursor.count)
+        indexCursor.close()
+
+        // 5. Verify insert and query
+        migratedDb.execSQL(
+            """
+            INSERT INTO character_decomposition (hanzi, type, hint, semantic, phonetic, decomposition, components)
+            VALUES ('晴', 'pictophonetic', 'sun', '日', '青', '⿰日青', '[{"glyph":"日","role":"semantic","meaning":"sun"},{"glyph":"青","role":"phonetic","pinyin":"qīng"}]')
+            """.trimIndent()
+        )
+        val dataCursor = migratedDb.query("SELECT type, hint, semantic, phonetic, decomposition FROM character_decomposition WHERE hanzi = '晴'")
+        assertTrue(dataCursor.moveToFirst())
+        assertEquals("pictophonetic", dataCursor.getString(0))
+        assertEquals("sun", dataCursor.getString(1))
+        assertEquals("日", dataCursor.getString(2))
+        assertEquals("青", dataCursor.getString(3))
+        assertEquals("⿰日青", dataCursor.getString(4))
+        dataCursor.close()
+
+        migratedDb.close()
     }
 
     @Test
@@ -315,6 +536,104 @@ class DatabaseMigrationTest {
         val newRecord = updatedProgress.last()
         assertEquals(newDate, newRecord.date)
         assertEquals(1, newRecord.zoom)
+
+        progressDb.close()
+    }
+
+    @Test
+    fun testProgressDatabaseMigration2To3AddsGranularBoxes() = runBlocking {
+        val dbFile = context.getDatabasePath(testProgressDbName)
+        dbFile.parentFile?.mkdirs()
+
+        // 1. Create legacy v2 progress database (has zoom, but only total_box_1 through 5)
+        val sqliteDb = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqliteDb.version = 2
+        sqliteDb.execSQL(
+            """
+            CREATE TABLE progress (
+                date INTEGER PRIMARY KEY NOT NULL,
+                total_box_1 INTEGER DEFAULT 0,
+                total_box_2 INTEGER DEFAULT 0,
+                total_box_3 INTEGER DEFAULT 0,
+                total_box_4 INTEGER DEFAULT 0,
+                total_box_5 INTEGER DEFAULT 0,
+                expired_box_2 INTEGER DEFAULT 0,
+                expired_box_3 INTEGER DEFAULT 0,
+                expired_box_4 INTEGER DEFAULT 0,
+                expired_box_5 INTEGER DEFAULT 0,
+                zoom INTEGER DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS progress_date ON progress (date)")
+
+        val snapshotDate = 1700000000000L
+        sqliteDb.execSQL(
+            """
+            INSERT INTO progress (date, total_box_1, total_box_2, total_box_3, total_box_4, total_box_5, expired_box_2, expired_box_3, expired_box_4, expired_box_5, zoom)
+            VALUES ($snapshotDate, 10, 20, 30, 40, 50, 2, 3, 4, 5, 0)
+            """.trimIndent()
+        )
+        sqliteDb.close()
+
+        // 2. Open via Room at version 3 with registered migrations
+        val progressDb = Room.databaseBuilder(
+            context,
+            ProgressDatabase::class.java,
+            testProgressDbName
+        )
+            .addMigrations(*ProgressDatabase.ALL_MIGRATIONS)
+            .build()
+
+        // 3. Verify existing data preserved and total_box_6..10 columns default to 0
+        val allProgress = progressDb.progressDao().getAllProgress()
+        assertEquals(1, allProgress.size)
+        val record = allProgress.first()
+        assertEquals(snapshotDate, record.date)
+        assertEquals(10, record.totalBox1)
+        assertEquals(20, record.totalBox2)
+        assertEquals(30, record.totalBox3)
+        assertEquals(40, record.totalBox4)
+        assertEquals(50, record.totalBox5)
+        assertEquals(0, record.totalBox6)
+        assertEquals(0, record.totalBox7)
+        assertEquals(0, record.totalBox8)
+        assertEquals(0, record.totalBox9)
+        assertEquals(0, record.totalBox10)
+        assertEquals(0, record.expiredBox6)
+        assertEquals(0, record.expiredBox7)
+        assertEquals(0, record.expiredBox8)
+        assertEquals(0, record.expiredBox9)
+        assertEquals(0, record.expiredBox10)
+
+        // 4. Verify inserting new progress record with 10 boxes (including Box 6) works
+        val newDate = 1710000000000L
+        progressDb.progressDao().insertProgress(
+            ProgressRecordEntity(
+                date = newDate,
+                totalBox1 = 5,
+                totalBox2 = 10,
+                totalBox3 = 15,
+                totalBox4 = 20,
+                totalBox5 = 25,
+                totalBox6 = 30,
+                totalBox7 = 35, // Box 6
+                totalBox8 = 0,
+                totalBox9 = 0,
+                totalBox10 = 0,
+                expiredBox6 = 2,
+                expiredBox7 = 4, // Box 6 expired
+                zoom = 0
+            )
+        )
+
+        val updatedProgress = progressDb.progressDao().getAllProgress()
+        assertEquals(2, updatedProgress.size)
+        val newRecord = updatedProgress.last()
+        assertEquals(newDate, newRecord.date)
+        assertEquals(35, newRecord.getBoxCount(6)) // Box 6 count
+        assertEquals(0, newRecord.getBoxCount(7)) // Box 7 count
+        assertEquals(4, newRecord.getExpiredBoxCount(6)) // Box 6 expired count
 
         progressDb.close()
     }

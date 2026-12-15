@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,17 +45,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.matthieu.zi_app.R
 import com.matthieu.zi_app.domain.srs.ReviewGrade
+import com.matthieu.zi_app.domain.study.quiz.QuizAction
+import com.matthieu.zi_app.domain.study.quiz.QuizStrategyRegistry
+import com.matthieu.zi_app.domain.writing.HanziPoint
+import com.matthieu.zi_app.domain.writing.WritingScaffoldingLevel
+import com.matthieu.zi_app.PinyinParser
 import com.matthieu.zi_app.ui.study.components.ClozeAssemblyView
 import com.matthieu.zi_app.ui.study.components.EnglishMcqView
+import com.matthieu.zi_app.ui.study.components.PairMatchQuizView
+import com.matthieu.zi_app.ui.study.components.PinyinQuizView
 import com.matthieu.zi_app.ui.study.components.RevealedFeedbackCard
 import com.matthieu.zi_app.ui.study.components.StudyFinishedView
+import com.matthieu.zi_app.ui.study.components.FireworksCelebrationOverlay
+import com.matthieu.zi_app.ui.study.components.StudyWordsUsingCharacterSection
 import com.matthieu.zi_app.ui.study.components.ToneKeypad
+import com.matthieu.zi_app.ui.study.components.WritingQuizView
 import com.matthieu.zi_app.ui.study.components.detectToneGestures
 import com.matthieu.zi_app.ui.theme.AndZiThemeCustom
 
@@ -60,22 +75,20 @@ import com.matthieu.zi_app.ui.theme.AndZiThemeCustom
 fun StudyScreen(
     viewModel: StudyViewModel,
     onNavigateBack: () -> Unit,
+    onReturnHome: () -> Unit = onNavigateBack,
+    onOpenBadges: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) {
-        viewModel.startStudySession()
-    }
-
     StudyScreenContent(
         uiState = uiState,
         onNavigateBack = onNavigateBack,
-        onToneSelected = { viewModel.submitToneAnswer(it) },
-        onEnglishSelected = { viewModel.submitEnglishAnswer(it) },
-        onClozeSelected = { viewModel.submitClozeAnswer(it) },
-        onAssemblyTileSelected = { index, char -> viewModel.selectAssemblyTile(index, char) },
-        onUndoAssemblyTile = { viewModel.undoAssemblyTile() },
+        onReturnHome = onReturnHome,
+        onOpenBadges = onOpenBadges,
+        onDismissCelebration = { viewModel.dismissCelebration() },
+        onQuizAction = { viewModel.onQuizAction(it) },
+        onAcceptAnswer = { viewModel.markAnswerAsAcceptable() },
         onRateGrade = { viewModel.rateCard(it) },
         onNextCard = { viewModel.nextCard() },
         modifier = modifier
@@ -87,59 +100,83 @@ fun StudyScreen(
 fun StudyScreenContent(
     uiState: StudyUiState,
     onNavigateBack: () -> Unit,
-    onToneSelected: (Int) -> Unit,
-    onEnglishSelected: (String) -> Unit,
-    onClozeSelected: (String) -> Unit,
+    onOpenBadges: (() -> Unit)? = null,
+    onDismissCelebration: () -> Unit = {},
+    onToneSelected: (Int) -> Unit = {},
+    onEnglishSelected: (String) -> Unit = {},
+    onClozeSelected: (String) -> Unit = {},
+    onPinyinSelected: (String) -> Unit = {},
+    onPinyinSyllableSelected: (String) -> Unit = {},
+    onPinyinToneSelected: (Int) -> Unit = {},
     onAssemblyTileSelected: (Int, String) -> Unit = { _, _ -> },
     onUndoAssemblyTile: () -> Unit = {},
+    onMatchLeftSelected: (Int) -> Unit = {},
+    onMatchRightSelected: (Int) -> Unit = {},
+    onWritingStrokeDrawn: (List<HanziPoint>) -> Unit = {},
+    onSetWritingScaffolding: (WritingScaffoldingLevel) -> Unit = {},
+    onUndoWritingStroke: () -> Unit = {},
+    onClearWritingCanvas: () -> Unit = {},
+    onSurrenderWriting: () -> Unit = {},
+    onAcceptAnswer: () -> Unit = {},
     onRateGrade: (ReviewGrade) -> Unit = {},
-    onNextCard: () -> Unit,
+    onRevealContextWords: () -> Unit = {},
+    onNextCard: () -> Unit = {},
+    onReturnHome: () -> Unit = onNavigateBack,
+    onQuizAction: (QuizAction) -> Unit = { action ->
+        when (action) {
+            is QuizAction.ToneSelected -> onToneSelected(action.tone)
+            is QuizAction.EnglishSelected -> onEnglishSelected(action.option)
+            is QuizAction.ClozeSelected -> onClozeSelected(action.character)
+            is QuizAction.PinyinSyllableSelected -> onPinyinSyllableSelected(action.syllable)
+            is QuizAction.PinyinToneSelected -> onPinyinToneSelected(action.tone)
+            is QuizAction.AssemblyTileSelected -> onAssemblyTileSelected(action.index, action.character)
+            is QuizAction.UndoAssemblyTile -> onUndoAssemblyTile()
+            is QuizAction.MatchLeftSelected -> onMatchLeftSelected(action.index)
+            is QuizAction.MatchRightSelected -> onMatchRightSelected(action.index)
+            is QuizAction.WritingStrokeDrawn -> onWritingStrokeDrawn(action.points)
+            is QuizAction.SetWritingScaffolding -> onSetWritingScaffolding(action.level)
+            is QuizAction.UndoWritingStroke -> onUndoWritingStroke()
+            is QuizAction.ClearWritingCanvas -> onClearWritingCanvas()
+            is QuizAction.SurrenderWriting -> onSurrenderWriting()
+            is QuizAction.RevealContextWords -> onRevealContextWords()
+        }
+    },
     modifier: Modifier = Modifier
 ) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    if (!uiState.isSessionFinished && uiState.queue.isNotEmpty()) {
-                        val current = uiState.currentIndex + 1
-                        val total = uiState.queue.size
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Card $current / $total",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                                uiState.currentCard?.let { card ->
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier.padding(end = 16.dp)
-                                    ) {
-                                        Text(
-                                            text = "Box ${card.currentBox}",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                    if (!uiState.isSessionFinished && uiState.currentCard != null) {
+                        val reviewed = uiState.sessionStats.totalReviewed
+                        val statusText = if (uiState.remainingDueCount > 0) {
+                            "Reviewed: $reviewed • ${uiState.remainingDueCount} due"
+                        } else {
+                            "Reviewed: $reviewed"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            uiState.currentCard?.let { card ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.padding(end = 16.dp)
+                                ) {
+                                    Text(
+                                        text = "Box ${card.currentBox}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                progress = { current.toFloat() / total },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 16.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp)),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                strokeCap = StrokeCap.Round
-                            )
                         }
                     }
                 },
@@ -171,11 +208,23 @@ fun StudyScreenContent(
                 }
             }
             uiState.isSessionFinished || uiState.queue.isEmpty() -> {
-                StudyFinishedView(
-                    stats = uiState.sessionStats,
-                    onReturnHome = onNavigateBack,
-                    modifier = Modifier.padding(innerPadding)
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    StudyFinishedView(
+                        stats = uiState.sessionStats,
+                        onReturnHome = onReturnHome,
+                        recordIncreases = uiState.recordIncreases,
+                        unlockedBadges = uiState.newlyUnlockedBadges,
+                        onViewBadges = onOpenBadges,
+                        modifier = Modifier.padding(innerPadding)
+                    )
+
+                    if (uiState.showCelebration && uiState.newlyUnlockedBadges.isNotEmpty()) {
+                        FireworksCelebrationOverlay(
+                            unlockedBadges = uiState.newlyUnlockedBadges,
+                            onDismiss = onDismissCelebration
+                        )
+                    }
+                }
             }
             else -> {
                 val card = uiState.currentCard ?: return@Scaffold
@@ -197,11 +246,7 @@ fun StudyScreenContent(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 220.dp)
-                                .detectToneGestures(
-                                    enabled = !uiState.isAnswerRevealed && card.quizType == QuizType.TONE,
-                                    onToneDetected = { tone -> onToneSelected(tone) }
-                                ),
+                                .heightIn(min = 220.dp),
                             shape = RoundedCornerShape(24.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = MaterialTheme.colorScheme.surface
@@ -217,12 +262,14 @@ fun StudyScreenContent(
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 val showEnglishOnTop = !uiState.isAnswerRevealed &&
-                                        (card.quizType == QuizType.CLOZE || card.quizType == QuizType.WORD_ASSEMBLY)
+                                        (card.quizType == QuizType.CLOZE || card.quizType == QuizType.WORD_ASSEMBLY || card.quizType == QuizType.WRITING)
 
                                 if (showEnglishOnTop) {
-                                    val englishText = if (card.english.isNotEmpty()) {
-                                        card.english.joinToString("; ")
-                                    } else "Complete the word"
+                                    val englishText = when {
+                                        card.english.isNotEmpty() -> card.english.joinToString("; ")
+                                        card.quizType == QuizType.WRITING && card.wordSlots.isEmpty() -> "Write the character from memory"
+                                        else -> "Complete the word"
+                                    }
 
                                     Text(
                                         text = englishText,
@@ -231,46 +278,103 @@ fun StudyScreenContent(
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.padding(horizontal = 16.dp)
                                     )
-                                } else {
-                                    val hanziStyle = when {
-                                        card.hanzi.length <= 1 -> AndZiThemeCustom.chineseTypography.hanziCard
-                                        card.hanzi.length <= 3 -> AndZiThemeCustom.chineseTypography.hanziLarge
-                                        else -> AndZiThemeCustom.chineseTypography.hanziMedium
+
+                                    if (card.quizType == QuizType.WRITING && card.wordSlots.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            card.wordSlots.forEachIndexed { idx, slotChar ->
+                                                val isTarget = idx == card.clozeTargetIndex
+                                                val displayChar = if (isTarget) "_" else slotChar
+                                                Text(
+                                                    text = displayChar,
+                                                    style = AndZiThemeCustom.chineseTypography.hanziLarge,
+                                                    color = if (isTarget) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
                                     }
+                                } else if (card.quizType == QuizType.PAIR_MATCH) {
                                     Text(
-                                        text = card.hanzi,
-                                        style = hanziStyle,
+                                        text = "Form Word Pairs",
+                                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onSurface,
                                         textAlign = TextAlign.Center
                                     )
-                                }
-
-                                if (card.quizType == QuizType.TONE && card.contextWords.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                                        shape = RoundedCornerShape(8.dp)
+                                    Text(
+                                        text = "${uiState.matchedWords.size} / ${card.matchPairs.size} pairs matched",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    val displayedHanzi = if (uiState.isAnswerRevealed) card.revealedHanzi else card.hanzi
+                                    val hanziStyle = when {
+                                        displayedHanzi.length <= 1 -> AndZiThemeCustom.chineseTypography.hanziCard
+                                        displayedHanzi.length <= 3 -> AndZiThemeCustom.chineseTypography.hanziLarge
+                                        else -> AndZiThemeCustom.chineseTypography.hanziMedium
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .detectToneGestures(
+                                                enabled = !uiState.isAnswerRevealed && card.quizType == QuizType.TONE,
+                                                onToneDetected = { tone -> onQuizAction(QuizAction.ToneSelected(tone)) }
+                                            ),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = "In words: ${card.contextWords.joinToString(", ")}",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            text = displayedHanzi,
+                                            style = hanziStyle,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             textAlign = TextAlign.Center
                                         )
+                                    }
+                                }
+
+                                if ((card.quizType == QuizType.TONE || card.quizType == QuizType.PINYIN) && card.contextWords.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    if (uiState.isContextWordsRevealed || uiState.isAnswerRevealed) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "As in: ${card.contextWords.joinToString(", ")}",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { onQuizAction(QuizAction.RevealContextWords) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(32.dp),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Visibility,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(R.string.as_in),
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
                                     }
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 // Contextual Quiz Prompt
-                                val promptText = when (card.quizType) {
-                                    QuizType.TONE -> if (!uiState.isAnswerRevealed) "Swipe or tap the correct tone" else ""
-                                    QuizType.ENGLISH -> "Select the English meaning"
-                                    QuizType.CLOZE -> "Fill in the missing character"
-                                    QuizType.WORD_ASSEMBLY -> "Assemble the compound word"
-                                    QuizType.PINYIN -> "Select the correct syllable"
-                                }
+                                val promptText = QuizStrategyRegistry.getStrategy(card.quizType)
+                                    .getPromptText(card, uiState.isAnswerRevealed)
                                 if (promptText.isNotEmpty()) {
                                     Text(
                                         text = promptText,
@@ -285,59 +389,35 @@ fun StudyScreenContent(
                     // Revealed Feedback Card
                     if (uiState.isAnswerRevealed) {
                         item {
-                            RevealedFeedbackCard(
-                                card = card,
-                                isCorrect = uiState.isCorrect,
-                                onNextCard = { onNextCard() }
-                            )
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                RevealedFeedbackCard(
+                                    card = card,
+                                    isCorrect = uiState.isCorrect,
+                                    selectedOption = uiState.selectedOption,
+                                    isAlternativeWordValid = uiState.isAlternativeWordValid,
+                                    alternativeWordMeaning = uiState.alternativeWordMeaning,
+                                    onAcceptAnswer = onAcceptAnswer,
+                                    onNextCard = { onNextCard() }
+                                )
+                                if ((card.quizType == QuizType.CLOZE || card.quizType == QuizType.WRITING || card.quizType == QuizType.PINYIN) && card.relatedStudyWords.isNotEmpty()) {
+                                    StudyWordsUsingCharacterSection(
+                                        character = card.missingCharacter,
+                                        words = card.relatedStudyWords
+                                    )
+                                }
+                            }
                         }
                     } else {
                         // Interactive Quiz Input
                         item {
-                            when (card.quizType) {
-                                QuizType.TONE -> {
-                                    ToneKeypad(
-                                        enabled = !uiState.isAnswerRevealed,
-                                        onToneSelected = { tone -> onToneSelected(tone) }
-                                    )
-                                }
-                                QuizType.ENGLISH -> {
-                                    val correct = card.english.firstOrNull() ?: ""
-                                    EnglishMcqView(
-                                        options = card.mcqOptions,
-                                        correctMeaning = correct,
-                                        selectedOption = uiState.selectedOption,
-                                        isRevealed = uiState.isAnswerRevealed,
-                                        onOptionSelected = { option -> onEnglishSelected(option) }
-                                    )
-                                }
-                                QuizType.CLOZE, QuizType.WORD_ASSEMBLY -> {
-                                    ClozeAssemblyView(
-                                        quizType = card.quizType,
-                                        wordSlots = card.wordSlots,
-                                        clozeTargetIndex = card.clozeTargetIndex,
-                                        assembledChars = uiState.assembledChars,
-                                        usedTileIndices = uiState.usedTileIndices,
-                                        tiles = card.scrambledTiles,
-                                        isRevealed = uiState.isAnswerRevealed,
-                                        isCorrect = uiState.isCorrect,
-                                        onTileSelected = { index, tile ->
-                                            if (card.quizType == QuizType.CLOZE) {
-                                                onClozeSelected(tile)
-                                            } else {
-                                                onAssemblyTileSelected(index, tile)
-                                            }
-                                        },
-                                        onUndoTile = onUndoAssemblyTile
-                                    )
-                                }
-                                QuizType.PINYIN -> {
-                                    ToneKeypad(
-                                        enabled = !uiState.isAnswerRevealed,
-                                        onToneSelected = { tone -> onToneSelected(tone) }
-                                    )
-                                }
-                            }
+                            QuizInteractiveInput(
+                                card = card,
+                                uiState = uiState,
+                                onQuizAction = onQuizAction
+                            )
                         }
                     }
 
@@ -346,6 +426,95 @@ fun StudyScreenContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuizInteractiveInput(
+    card: StudyCard,
+    uiState: StudyUiState,
+    onQuizAction: (QuizAction) -> Unit
+) {
+    when (card.quizType) {
+        QuizType.TONE -> {
+            ToneKeypad(
+                enabled = !uiState.isAnswerRevealed,
+                onToneSelected = { tone -> onQuizAction(QuizAction.ToneSelected(tone)) }
+            )
+        }
+        QuizType.ENGLISH -> {
+            val correct = card.english.firstOrNull() ?: ""
+            EnglishMcqView(
+                options = card.mcqOptions,
+                correctMeaning = correct,
+                correctMeanings = card.english,
+                selectedOption = uiState.selectedOption,
+                isRevealed = uiState.isAnswerRevealed,
+                onOptionSelected = { option -> onQuizAction(QuizAction.EnglishSelected(option)) }
+            )
+        }
+        QuizType.CLOZE, QuizType.WORD_ASSEMBLY -> {
+            ClozeAssemblyView(
+                quizType = card.quizType,
+                wordSlots = card.wordSlots,
+                clozeTargetIndex = card.clozeTargetIndex,
+                assembledChars = uiState.assembledChars,
+                usedTileIndices = uiState.usedTileIndices,
+                tiles = card.scrambledTiles,
+                isRevealed = uiState.isAnswerRevealed,
+                isCorrect = uiState.isCorrect,
+                onTileSelected = { index, tile ->
+                    if (card.quizType == QuizType.CLOZE) {
+                        onQuizAction(QuizAction.ClozeSelected(tile))
+                    } else {
+                        onQuizAction(QuizAction.AssemblyTileSelected(index, tile))
+                    }
+                },
+                onUndoTile = { onQuizAction(QuizAction.UndoAssemblyTile) }
+            )
+        }
+        QuizType.PINYIN -> {
+            PinyinQuizView(
+                options = card.mcqOptions,
+                correctSyllable = card.syllable,
+                correctTone = card.tone,
+                selectedSyllable = uiState.selectedOption,
+                selectedTone = uiState.selectedPinyinTone,
+                isRevealed = uiState.isAnswerRevealed,
+                onSyllableSelected = { onQuizAction(QuizAction.PinyinSyllableSelected(it)) },
+                onToneSelected = { onQuizAction(QuizAction.PinyinToneSelected(it)) }
+            )
+        }
+        QuizType.WRITING -> {
+            card.writingCharacter?.let { charData ->
+                WritingQuizView(
+                    character = charData,
+                    completedStrokes = uiState.completedStrokes,
+                    currentStrokeIndex = uiState.currentStrokeIndex,
+                    scaffoldingLevel = uiState.scaffoldingLevel,
+                    isAnswerRevealed = uiState.isAnswerRevealed,
+                    errorShakeTrigger = uiState.writingErrorShakeTrigger,
+                    onStrokeDrawn = { onQuizAction(QuizAction.WritingStrokeDrawn(it)) },
+                    onSetScaffoldingLevel = { onQuizAction(QuizAction.SetWritingScaffolding(it)) },
+                    onUndoStroke = { onQuizAction(QuizAction.UndoWritingStroke) },
+                    onClearCanvas = { onQuizAction(QuizAction.ClearWritingCanvas) },
+                    onSurrender = { onQuizAction(QuizAction.SurrenderWriting) }
+                )
+            }
+        }
+        QuizType.PAIR_MATCH -> {
+            PairMatchQuizView(
+                leftTiles = card.leftMatchTiles,
+                rightTiles = card.rightMatchTiles,
+                pairs = card.matchPairs,
+                matchedWords = uiState.matchedWords,
+                selectedLeftIndex = uiState.selectedLeftMatchIndex,
+                selectedRightIndex = uiState.selectedRightMatchIndex,
+                errorShakeTrigger = uiState.matchErrorShakeTrigger,
+                onSelectLeft = { onQuizAction(QuizAction.MatchLeftSelected(it)) },
+                onSelectRight = { onQuizAction(QuizAction.MatchRightSelected(it)) }
+            )
         }
     }
 }

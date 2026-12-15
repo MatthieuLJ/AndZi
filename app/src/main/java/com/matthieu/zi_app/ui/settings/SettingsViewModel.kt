@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.matthieu.zi_app.data.preferences.UserPreferences
 import com.matthieu.zi_app.data.repository.DatabaseBackupRepository
+import com.matthieu.zi_app.data.repository.PodcastRepository
 import com.matthieu.zi_app.data.repository.ProgressRepository
 import com.matthieu.zi_app.data.repository.StudyRepository
 import com.matthieu.zi_app.work.ProgressSyncWorker
@@ -22,14 +23,16 @@ class SettingsViewModel(
     private val studyRepository: StudyRepository,
     private val progressRepository: ProgressRepository,
     private val databaseBackupRepository: DatabaseBackupRepository,
-    private val context: Context
+    private val context: Context,
+    private val podcastRepository: PodcastRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         SettingsUiState(
             themeMode = userPreferences.themeMode.value,
-            coloredPinyin = userPreferences.coloredPinyin.value,
             notificationsEnabled = userPreferences.notificationEnabled.value,
+            writingQuizEnabled = userPreferences.writingQuizEnabled.value,
+            audioStoriesEnabled = userPreferences.audioStoriesEnabled.value,
             appVersion = getAppVersion(context)
         )
     )
@@ -42,23 +45,31 @@ class SettingsViewModel(
             }
         }
         viewModelScope.launch {
-            userPreferences.coloredPinyin.collect { colored ->
-                _uiState.update { it.copy(coloredPinyin = colored) }
+            userPreferences.notificationEnabled.collect { enabled ->
+                _uiState.update { it.copy(notificationsEnabled = enabled) }
             }
         }
         viewModelScope.launch {
-            userPreferences.notificationEnabled.collect { enabled ->
-                _uiState.update { it.copy(notificationsEnabled = enabled) }
+            userPreferences.writingQuizEnabled.collect { enabled ->
+                _uiState.update { it.copy(writingQuizEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            userPreferences.audioStoriesEnabled.collect { enabled ->
+                _uiState.update { it.copy(audioStoriesEnabled = enabled) }
+            }
+        }
+        if (podcastRepository != null) {
+            viewModelScope.launch {
+                podcastRepository.getAllChannels().collect { channels ->
+                    _uiState.update { it.copy(podcastChannels = channels) }
+                }
             }
         }
     }
 
     fun setThemeMode(mode: AppThemeMode) {
         userPreferences.setThemeMode(mode)
-    }
-
-    fun setColoredPinyin(enabled: Boolean) {
-        userPreferences.setColoredPinyin(enabled)
     }
 
     fun setNotificationEnabled(enabled: Boolean) {
@@ -68,6 +79,35 @@ class SettingsViewModel(
             ProgressSyncWorker.triggerImmediateCheck(context)
         } else {
             ProgressSyncWorker.cancelNotification(context)
+        }
+    }
+
+    fun setWritingQuizEnabled(enabled: Boolean) {
+        userPreferences.setWritingQuizEnabled(enabled)
+    }
+
+    fun setAudioStoriesEnabled(enabled: Boolean) {
+        userPreferences.setAudioStoriesEnabled(enabled)
+    }
+
+    fun togglePodcastChannel(channelId: Int, isEnabled: Boolean) {
+        val repo = podcastRepository ?: return
+        viewModelScope.launch {
+            val channel = repo.getChannelById(channelId) ?: return@launch
+            repo.updateChannel(channel.copy(isEnabled = isEnabled))
+            if (isEnabled && channelId == 3) {
+                val count = repo.getEpisodeCountForChannel(3)
+                if (count == 0) {
+                    repo.seedMaoMiEpisodesFromAssets()
+                    repo.ensureEpisodesGraded()
+                }
+            } else if (isEnabled && channelId == 4) {
+                val count = repo.getEpisodeCountForChannel(4)
+                if (count == 0) {
+                    repo.seedTeaTimeEpisodesFromAssets()
+                    repo.ensureEpisodesGraded()
+                }
+            }
         }
     }
 
@@ -329,6 +369,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             try {
                 studyRepository.resetAllScores()
+                userPreferences.resetStreak()
                 _uiState.update {
                     it.copy(
                         showResetConfirmation = false,
@@ -386,7 +427,8 @@ class SettingsViewModel(
             studyRepository: StudyRepository,
             progressRepository: ProgressRepository,
             databaseBackupRepository: DatabaseBackupRepository,
-            context: Context
+            context: Context,
+            podcastRepository: PodcastRepository? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -395,7 +437,8 @@ class SettingsViewModel(
                     studyRepository,
                     progressRepository,
                     databaseBackupRepository,
-                    context.applicationContext
+                    context.applicationContext,
+                    podcastRepository
                 ) as T
             }
         }

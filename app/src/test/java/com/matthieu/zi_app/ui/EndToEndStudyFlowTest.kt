@@ -9,8 +9,6 @@ import com.matthieu.zi_app.data.repository.ProgressRepository
 import com.matthieu.zi_app.data.repository.StudyRepository
 import com.matthieu.zi_app.data.repository.VocabularyRepository
 import com.matthieu.zi_app.domain.srs.ReviewGrade
-import com.matthieu.zi_app.ui.analytics.AnalyticsViewModel
-import com.matthieu.zi_app.ui.analytics.TimeRange
 import com.matthieu.zi_app.ui.dictionary.DictionaryViewModel
 import com.matthieu.zi_app.ui.home.HomeViewModel
 import com.matthieu.zi_app.ui.study.QuizType
@@ -134,16 +132,33 @@ class EndToEndStudyFlowTest {
         val currentCard = studyState.currentCard
         assertNotNull(currentCard)
 
+        if ((currentCard!!.quizType == QuizType.TONE || currentCard.quizType == QuizType.PINYIN) && currentCard.contextWords.isNotEmpty()) {
+            studyViewModel.revealContextWords()
+        }
+
         // Submit correct answer based on card quiz type
-        when (currentCard!!.quizType) {
+        when (currentCard.quizType) {
             QuizType.TONE -> studyViewModel.submitToneAnswer(currentCard.tone)
-            QuizType.PINYIN -> studyViewModel.submitToneAnswer(currentCard.tone)
+            QuizType.PINYIN -> studyViewModel.submitPinyinAnswer(com.matthieu.zi_app.PinyinParser.convert_to_pretty_version(currentCard.pinyin))
             QuizType.ENGLISH -> studyViewModel.submitEnglishAnswer(currentCard.english.first())
             QuizType.CLOZE -> studyViewModel.submitClozeAnswer(currentCard.wordSlots[currentCard.clozeTargetIndex])
             QuizType.WORD_ASSEMBLY -> {
                 currentCard.wordSlots.forEach { ch ->
                     val idx = currentCard.scrambledTiles.indexOf(ch)
                     studyViewModel.selectAssemblyTile(idx, ch)
+                }
+            }
+            QuizType.WRITING -> {
+                currentCard.writingCharacter?.strokes?.forEach { stroke ->
+                    studyViewModel.onUserStrokeDrawn(stroke.points)
+                }
+            }
+            QuizType.PAIR_MATCH -> {
+                currentCard.matchPairs.forEach { pair ->
+                    val leftIdx = currentCard.leftMatchTiles.indexOf(pair.firstChar)
+                    val rightIdx = currentCard.rightMatchTiles.indexOf(pair.secondChar)
+                    studyViewModel.selectMatchLeftTile(leftIdx)
+                    studyViewModel.selectMatchRightTile(rightIdx)
                 }
             }
         }
@@ -181,15 +196,15 @@ class EndToEndStudyFlowTest {
             date = now
         )
 
-        val analyticsViewModel = AnalyticsViewModel(progressRepo, studyRepo, userDb.leitnerDao())
-        analyticsViewModel.selectTimeRange(TimeRange.DAYS_7)
-        val analyticsState = withTimeout(3000) {
-            analyticsViewModel.uiState.filter { !it.isLoading && it.progressRecords.isNotEmpty() }.first()
+        val finalHomeViewModel = HomeViewModel(studyRepo, progressRepo, leitnerDao = userDb.leitnerDao())
+        finalHomeViewModel.selectTimeRange(com.matthieu.zi_app.ui.home.TimeRange.DAYS_7)
+        val finalHomeState = withTimeout(3000) {
+            finalHomeViewModel.uiState.filter { !it.isAnalyticsLoading && it.progressRecords.isNotEmpty() }.first()
         }
-        assertTrue(analyticsState.progressRecords.isNotEmpty())
-        assertEquals(3, analyticsState.totalWordsStudied)
-        assertEquals(1, analyticsState.boxDistribution[1])
-        assertEquals(2, analyticsState.boxDistribution[0] ?: 0)
+        assertTrue(finalHomeState.progressRecords.isNotEmpty())
+        assertEquals(3, finalHomeState.totalLearned)
+        assertEquals(1, finalHomeState.boxDistribution[1])
+        assertEquals(2, finalHomeState.boxDistribution[0] ?: 0)
     }
 
     @Test

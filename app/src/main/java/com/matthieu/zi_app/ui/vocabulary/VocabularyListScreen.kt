@@ -2,6 +2,7 @@ package com.matthieu.zi_app.ui.vocabulary
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,19 +49,31 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.matthieu.zi_app.Vocabulary
 import com.matthieu.zi_app.ui.theme.AndZiThemeCustom
 import com.matthieu.zi_app.ui.theme.buildPinyinToneAnnotatedString
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,17 +93,43 @@ fun VocabularyListScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val currentTab = uiState.currentTab
+    val isWordsTab = currentTab == ActiveCardTab.WORDS
+
+    val titleText = if (isWordsTab) "Active Word Cards" else "Active Character Cards"
+    val subtitleText = if (isWordsTab) {
+        if (uiState.items.isNotEmpty()) {
+            if (uiState.filteredItems.size != uiState.items.size) {
+                "${uiState.filteredItems.size} of ${uiState.items.size} word cards in study"
+            } else {
+                "${uiState.items.size} word cards in study"
+            }
+        } else {
+            "No word cards in study"
+        }
+    } else {
+        if (uiState.characterItems.isNotEmpty()) {
+            if (uiState.filteredCharacterItems.size != uiState.characterItems.size) {
+                "${uiState.filteredCharacterItems.size} of ${uiState.characterItems.size} character cards in study"
+            } else {
+                "${uiState.characterItems.size} character cards in study"
+            }
+        } else {
+            "No character cards in study"
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text(
-                            text = "Active Cards",
+                            text = titleText,
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = if (uiState.items.isNotEmpty()) "${uiState.items.size} cards in study" else "No cards in study",
+                            text = subtitleText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -117,6 +158,41 @@ fun VocabularyListScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
+            // Tabs: Word Cards vs Character Cards
+            TabRow(
+                selectedTabIndex = if (isWordsTab) 0 else 1,
+                containerColor = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Tab(
+                    selected = isWordsTab,
+                    onClick = { viewModel.selectTab(ActiveCardTab.WORDS) },
+                    text = {
+                        Text(
+                            text = "Word Cards (${uiState.items.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = if (isWordsTab) FontWeight.Bold else FontWeight.Medium
+                            )
+                        )
+                    }
+                )
+                Tab(
+                    selected = !isWordsTab,
+                    onClick = { viewModel.selectTab(ActiveCardTab.CHARACTERS) },
+                    text = {
+                        Text(
+                            text = "Character Cards (${uiState.characterItems.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = if (!isWordsTab) FontWeight.Bold else FontWeight.Medium
+                            )
+                        )
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             // Search Input Header
             OutlinedTextField(
                 value = uiState.query,
@@ -124,7 +200,11 @@ fun VocabularyListScreen(
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = {
                     Text(
-                        text = "Search active cards, pinyin, English...",
+                        text = if (isWordsTab) {
+                            "Search active word cards, pinyin, English..."
+                        } else {
+                            "Search characters, pinyin, containing words..."
+                        },
                         style = MaterialTheme.typography.bodyMedium
                     )
                 },
@@ -156,6 +236,19 @@ fun VocabularyListScreen(
                 )
             )
 
+            val currentTabTotal = if (isWordsTab) uiState.items.size else uiState.characterItems.size
+            if (currentTabTotal > 0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                BoxFilterSection(
+                    minAvailableBox = uiState.minAvailableBox,
+                    maxAvailableBox = uiState.maxAvailableBox,
+                    selectedRange = uiState.selectedBoxRange,
+                    boxCounts = uiState.boxCounts,
+                    totalCount = currentTabTotal,
+                    onRangeChanged = { viewModel.onBoxRangeChanged(it) }
+                )
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             when {
@@ -169,41 +262,81 @@ fun VocabularyListScreen(
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
-                uiState.filteredItems.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (uiState.query.isEmpty()) {
-                                "No active cards in study yet.\nSearch the Dictionary to add words!"
-                            } else {
-                                "No matching active cards found"
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
+                isWordsTab -> {
+                    if (uiState.filteredItems.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (uiState.items.isEmpty()) {
+                                    "No active word cards in study yet.\nSearch the Dictionary to add words!"
+                                } else {
+                                    "No matching active word cards found"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(
+                                uiState.filteredItems,
+                                key = { "${it.vocabulary.chinese}_${it.vocabulary.pinyin}_${it.leitnerState?.box}" }
+                            ) { item ->
+                                ActiveVocabularyCard(
+                                    item = item,
+                                    onClick = { viewModel.selectItem(item) }
+                                )
+                            }
+                        }
                     }
                 }
                 else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(
-                            uiState.filteredItems,
-                            key = { "${it.vocabulary.chinese}_${it.vocabulary.pinyin}_${it.leitnerState?.box}" }
-                        ) { item ->
-                            ActiveVocabularyCard(
-                                item = item,
-                                onClick = { viewModel.selectItem(item) }
+                    if (uiState.filteredCharacterItems.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (uiState.characterItems.isEmpty()) {
+                                    "No active character cards in study yet."
+                                } else {
+                                    "No matching active character cards found"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(
+                                uiState.filteredCharacterItems,
+                                key = { "char_${it.character}_${it.leitnerState?.box}" }
+                            ) { item ->
+                                ActiveCharacterCard(
+                                    item = item,
+                                    onClick = { viewModel.selectCharacter(item.character) }
+                                )
+                            }
                         }
                     }
                 }
@@ -227,10 +360,242 @@ fun VocabularyListScreen(
                     selectedTranslations = uiState.selectedTranslations,
                     onToggleStudy = { viewModel.toggleAddToStudy(uiState.selectedWord!!) },
                     onToggleTranslation = { viewModel.toggleTranslationForStudy(it) },
+                    onAddCustomTranslation = { viewModel.addCustomTranslation(it) },
                     onSelectConstituent = { viewModel.selectCharacterFromConstituent(it) },
                     onSelectCompound = { viewModel.selectWordFromCompound(it) },
                     onResetSrs = { viewModel.resetSrsScore(uiState.selectedWord!!) },
                     onRemoveFromStudy = { viewModel.removeFromStudy(uiState.selectedWord!!) }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BoxFilterSection(
+    minAvailableBox: Int,
+    maxAvailableBox: Int,
+    selectedRange: IntRange?,
+    boxCounts: Map<Int, Int>,
+    totalCount: Int,
+    onRangeChanged: (IntRange?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (totalCount == 0) return
+
+    val hasMultipleBoxes = minAvailableBox < maxAvailableBox
+    val effectiveRange = selectedRange ?: (minAvailableBox..maxAvailableBox)
+
+    var sliderRange by remember(effectiveRange, minAvailableBox, maxAvailableBox) {
+        mutableStateOf(effectiveRange.first.toFloat()..effectiveRange.last.toFloat())
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            // Header: Filter title, current selection label, clear button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Box Filter",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Filter by Box",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val rangeText = when {
+                        selectedRange == null -> "All (Box $minAvailableBox–$maxAvailableBox)"
+                        selectedRange.first == selectedRange.last -> "Box ${selectedRange.first}"
+                        else -> "Box ${selectedRange.first}–${selectedRange.last}"
+                    }
+                    Text(
+                        text = rangeText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (selectedRange != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (selectedRange != null) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(
+                            onClick = { onRangeChanged(null) },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Clear Box Filter",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // RangeSlider only when minAvailableBox < maxAvailableBox
+            if (hasMultipleBoxes) {
+                Spacer(modifier = Modifier.height(4.dp))
+                RangeSlider(
+                    value = sliderRange,
+                    onValueChange = { newRange ->
+                        sliderRange = newRange
+                        val start = newRange.start.roundToInt()
+                        val end = newRange.endInclusive.roundToInt()
+                        if (selectedRange == null ||
+                            start != selectedRange.first ||
+                            end != selectedRange.last
+                        ) {
+                            onRangeChanged(start..end)
+                        }
+                    },
+                    valueRange = minAvailableBox.toFloat()..maxAvailableBox.toFloat(),
+                    steps = (maxAvailableBox - minAvailableBox - 1).coerceAtLeast(0),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(if (hasMultipleBoxes) 4.dp else 8.dp))
+
+            // Quick Box Chips Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // "All" chip
+                val isAllSelected = selectedRange == null
+                BoxChip(
+                    label = "All",
+                    count = totalCount,
+                    isSelected = isAllSelected,
+                    onClick = { onRangeChanged(null) }
+                )
+
+                // Only show chips for boxes that actually have things!
+                val boxesWithItems = boxCounts.keys.sorted()
+                boxesWithItems.forEach { b ->
+                    val count = boxCounts[b] ?: 0
+                    val isChipSelected = selectedRange != null && b in selectedRange
+                    BoxChip(
+                        label = "Box $b",
+                        count = count,
+                        boxNumber = b,
+                        isSelected = isChipSelected,
+                        onClick = {
+                            if (selectedRange != null && selectedRange.first == b && selectedRange.last == b) {
+                                onRangeChanged(null) // toggle off
+                            } else {
+                                onRangeChanged(b..b)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxChip(
+    label: String,
+    count: Int,
+    boxNumber: Int? = null,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val baseContainerColor = if (boxNumber != null) {
+        when (boxNumber) {
+            0 -> MaterialTheme.colorScheme.errorContainer
+            in 1..3 -> MaterialTheme.colorScheme.tertiaryContainer
+            in 4..6 -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.primaryContainer
+        }
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+
+    val baseTextColor = if (boxNumber != null) {
+        when (boxNumber) {
+            0 -> MaterialTheme.colorScheme.onErrorContainer
+            in 1..3 -> MaterialTheme.colorScheme.onTertiaryContainer
+            in 4..6 -> MaterialTheme.colorScheme.onSecondaryContainer
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        }
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+
+    val chipBg = if (isSelected) {
+        baseContainerColor
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
+    val chipTextColor = if (isSelected) {
+        baseTextColor
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val borderStroke = if (isSelected) {
+        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = chipBg,
+        border = borderStroke,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = chipTextColor
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = if (isSelected) chipTextColor.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                    color = chipTextColor,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
         }
@@ -335,6 +700,121 @@ fun ActiveVocabularyCard(
     }
 }
 
+@Composable
+fun ActiveCharacterCard(
+    item: ActiveCharacterItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val char = item.character
+    val box = item.leitnerState?.box
+    val annotatedPinyin = if (item.pinyins.isNotEmpty()) {
+        buildAnnotatedString {
+            item.pinyins.forEachIndexed { index, p ->
+                if (index > 0) append(", ")
+                append(buildPinyinToneAnnotatedString(p.trim(), AndZiThemeCustom.toneColors))
+            }
+        }
+    } else {
+        AnnotatedString("")
+    }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Chinese Character
+            Text(
+                text = char,
+                style = AndZiThemeCustom.chineseTypography.hanziMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.widthIn(min = 54.dp, max = 80.dp)
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            // Pinyin & Containing Words
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (item.pinyins.isNotEmpty()) annotatedPinyin else AnnotatedString("(No pinyin)"),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                if (item.containingWords.isNotEmpty()) {
+                    Text(
+                        text = "In words: " + item.containingWords.joinToString(", "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = "Single character card",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Box Badge
+            val boxText = when (box) {
+                null -> "New"
+                0 -> "Box 0"
+                9 -> "Box 9"
+                else -> "Box $box"
+            }
+            val boxColor = when (box) {
+                null, 0 -> MaterialTheme.colorScheme.errorContainer
+                in 1..3 -> MaterialTheme.colorScheme.tertiaryContainer
+                in 4..6 -> MaterialTheme.colorScheme.secondaryContainer
+                else -> MaterialTheme.colorScheme.primaryContainer
+            }
+            val boxTextColor = when (box) {
+                null, 0 -> MaterialTheme.colorScheme.onErrorContainer
+                in 1..3 -> MaterialTheme.colorScheme.onTertiaryContainer
+                in 4..6 -> MaterialTheme.colorScheme.onSecondaryContainer
+                else -> MaterialTheme.colorScheme.onPrimaryContainer
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = boxColor
+            ) {
+                Text(
+                    text = boxText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = boxTextColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(4.dp))
+
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActiveWordDetailSheetContent(
@@ -351,9 +831,11 @@ fun ActiveWordDetailSheetContent(
     onSelectCompound: (Vocabulary) -> Unit,
     onRemoveFromStudy: () -> Unit,
     onResetSrs: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onAddCustomTranslation: (String) -> Unit = {}
 ) {
     val annotatedPinyin = buildPinyinToneAnnotatedString(word.pinyin, AndZiThemeCustom.toneColors)
+    var customTranslationInput by remember(word.chinese, word.pinyin) { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -528,6 +1010,56 @@ fun ActiveWordDetailSheetContent(
                         }
                     }
                 }
+            }
+        }
+
+        // Custom English Translation Input
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = customTranslationInput,
+                onValueChange = { customTranslationInput = it },
+                placeholder = {
+                    Text(
+                        text = "Add custom translation...",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (customTranslationInput.isNotBlank()) {
+                            onAddCustomTranslation(customTranslationInput)
+                            customTranslationInput = ""
+                        }
+                    }
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    if (customTranslationInput.isNotBlank()) {
+                        onAddCustomTranslation(customTranslationInput)
+                        customTranslationInput = ""
+                    }
+                },
+                enabled = customTranslationInput.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Add custom translation",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(text = "Add")
             }
         }
 
